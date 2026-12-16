@@ -46,6 +46,7 @@
         ".github",
         "Offutt",
         "TitaniumOS",
+        "agent-intake",
         "android2rust",
         "chrome2rust",
         "cloudflare-edge-hardening",

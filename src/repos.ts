@@ -10,6 +10,7 @@ export const TITANHOLD_PUBLIC_REPOS: readonly RepoDescriptor[] = [
   { name: ".github", default_branch: "main", category: "org", description: "Organization health files, templates, and policies" },
   { name: "Offutt", default_branch: "main", category: "ota", description: "Zero-telemetry pure-Rust Omaha v3 OTA server and hybrid PQC signing CLI" },
   { name: "TitaniumOS", default_branch: "main", category: "os", description: "Security-hardened, de-Googled ChromiumOS fork (amd64-titanium)" },
+  { name: "agent-intake", default_branch: "main", category: "infrastructure", description: "Zero-cost Cloudflare Worker and stateless Streamable HTTP MCP intake for autonomous AI/agent reports" },
   { name: "android2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust Android/ADB administration and diagnostics suite" },
   { name: "chrome2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust Chromium/browser administration and inspection suite" },
   { name: "cloudflare-edge-hardening", default_branch: "main", category: "infrastructure", description: "Zero-dependency Python Cloudflare Free-plan WAF and edge hardening toolkit" },
