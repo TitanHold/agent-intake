@@ -38,12 +38,19 @@ cf workers secrets update ADMIN_TOKEN \
   --type secret_text \
   --text "$(openssl rand -hex 32)"
 
-# Recommended: dedicated read-only Fine-Grained GitHub PAT
-# Scope: Public Repositories (read-only) ONLY — raises grounding from 60 to 5,000 req/hr
+# Optional Fallback: dedicated read-only Fine-Grained GitHub PAT
+# Default grounding uses raw.githubusercontent.com (zero token, no expiration,
+# avoids api.github.com's 60 req/hr cap). Only needed if raw CDN throttling or
+# authenticated api.github.com (5,000 req/hr) is ever desired later:
+# 1. Open https://github.com/settings/personal-access-tokens/new
+# 2. Scope strictly to "Public Repositories (read-only)" (zero write / private scopes)
+# 3. Upload without exposing the token in chat or shell history:
+read -rsp "Public-RO GitHub PAT: " GH_PAT && echo
 cf workers secrets update GITHUB_TOKEN \
   --worker titanhold-agent-intake \
   --type secret_text \
-  --text "<public-read-only-fine-grained-pat>"
+  --text "$GH_PAT"
+unset GH_PAT
 ```
 
 ## 4. Update `titanhold.ca` WAF Rules (Free Plan)

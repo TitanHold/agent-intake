@@ -295,7 +295,7 @@ test("REST API enforces mandatory model & local/cloud disclosure and rejects inv
 
 test("REST API captures self-reported disclosure + Cloudflare edge telemetry, deduplicates, quarantines, and serves admin stats", async () => {
   const env = makeEnv();
-  const expectedUrl = `https://api.github.com/repos/TitanHold/guap/contents/src/header.rs?ref=${TEST_SHA256_COMMIT}`;
+  const expectedUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/header.rs`;
   const handler = createWorkerHandler({
     fetcher: makeMockFetcher({
       [expectedUrl]: { status: 200, body: SAMPLE_RUST_FILE },
@@ -462,7 +462,7 @@ test("REST API captures self-reported disclosure + Cloudflare edge telemetry, de
 
 test("Grounding rejects hallucinated excerpts and degrades cleanly on GitHub 429", async () => {
   const env = makeEnv();
-  const expectedUrl = `https://api.github.com/repos/TitanHold/guap/contents/src/header.rs?ref=${TEST_SHA256_COMMIT}`;
+  const expectedUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/header.rs`;
   const handler = createWorkerHandler({
     fetcher: makeMockFetcher({
       [expectedUrl]: { status: 200, body: SAMPLE_RUST_FILE },
@@ -520,7 +520,7 @@ test("Grounding rejects hallucinated excerpts and degrades cleanly on GitHub 429
 
 test("Stateless Streamable HTTP MCP records transport='mcp' and enforces reporting-party disclosure", async () => {
   const env = makeEnv();
-  const expectedUrl = `https://api.github.com/repos/TitanHold/guap/contents/src/header.rs?ref=${TEST_SHA256_COMMIT}`;
+  const expectedUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/header.rs`;
   const handler = createWorkerHandler({
     fetcher: makeMockFetcher({
       [expectedUrl]: { status: 200, body: SAMPLE_RUST_FILE },
@@ -594,4 +594,61 @@ test("Stateless Streamable HTTP MCP records transport='mcp' and enforces reporti
   const obs = JSON.parse(adminData.reports[0].observed_client_json) as Record<string, unknown>;
   assert.equal(obs.transport, "mcp");
   assert.equal(obs.cf_asn, 15169);
+});
+
+test("Grounding uses authenticated api.github.com when GITHUB_TOKEN is set and falls back to raw.githubusercontent.com on 429", async () => {
+  const apiUrl = `https://api.github.com/repos/TitanHold/guap/contents/src/header.rs?ref=${TEST_SHA256_COMMIT}`;
+  const rawUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/header.rs`;
+
+  // 1. Authenticated api.github.com primary path
+  const seenAuth: string[] = [];
+  const authEnv = makeEnv({ GITHUB_TOKEN: "ghp_test_public_ro_token" });
+  const authHandler = createWorkerHandler({
+    fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      if (hdrs.Authorization) seenAuth.push(hdrs.Authorization);
+      if (url === apiUrl) return new Response(SAMPLE_RUST_FILE, { status: 200 });
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const ch1 = (await (
+    await authHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), authEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonce1 = await solvePow(ch1.challenge_token, ch1.difficulty_bits);
+  const res1 = await authHandler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(ch1.challenge_token, nonce1)),
+    }),
+    authEnv,
+  );
+  assert.equal(res1.status, 201);
+  assert.deepEqual(seenAuth, ["Bearer ghp_test_public_ro_token"]);
+
+  // 2. Automatic fallback to raw.githubusercontent.com if api.github.com returns 429
+  const fbEnv = makeEnv({ GITHUB_TOKEN: "ghp_test_public_ro_token" });
+  const fbHandler = createWorkerHandler({
+    fetcher: makeMockFetcher({
+      [apiUrl]: { status: 429, body: "rate limited" },
+      [rawUrl]: { status: 200, body: SAMPLE_RUST_FILE },
+    }),
+  });
+  const ch2 = (await (
+    await fbHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), fbEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonce2 = await solvePow(ch2.challenge_token, ch2.difficulty_bits);
+  const res2 = await fbHandler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(ch2.challenge_token, nonce2)),
+    }),
+    fbEnv,
+  );
+  assert.equal(res2.status, 201);
+  const body2 = (await res2.json()) as { grounding_status: string };
+  assert.equal(body2.grounding_status, "verified");
 });
