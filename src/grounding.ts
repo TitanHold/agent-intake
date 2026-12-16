@@ -63,11 +63,23 @@ export interface GroundingOptions {
   fetcher?: typeof fetch;
 }
 
+function buildRawGitHubUrl(org: string, repo: string, commitSha: string, encodedPath: string): string {
+  return `https://raw.githubusercontent.com/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/${encodeURIComponent(commitSha)}/${encodedPath}`;
+}
+
+function buildGitHubApiUrl(org: string, repo: string, commitSha: string, encodedPath: string): string {
+  return `https://api.github.com/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(commitSha)}`;
+}
+
 /**
  * Verifies that commit_sha + file_path exist in TitanHold/<repo> on GitHub and
- * that every submitted code_excerpt matches the live file at that exact SHA-256 commit.
- * Uses a single raw-content request per unique evidence file (I/O wait does not consume
- * Cloudflare Workers Free 10 ms CPU time).
+ * that every submitted code_excerpt matches the live file at that exact 64-char SHA-256 commit.
+ *
+ * Transport strategy (zero-cost, zero-rotation default):
+ * - When GITHUB_TOKEN is unset: fetches directly from raw.githubusercontent.com (CDN-backed,
+ *   supports 64-char Git SHA-256 commits natively, avoids api.github.com's 60 req/hr cap).
+ * - When GITHUB_TOKEN is set: uses authenticated api.github.com (5,000 req/hr) with automatic
+ *   fallback to raw.githubusercontent.com on 403/429 rate-limit responses.
  */
 export async function verifyGrounding(
   report: ReportSubmission,
@@ -82,28 +94,47 @@ export async function verifyGrounding(
   }
 
   const doFetch = options.fetcher ?? fetch;
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github.raw+json",
-    "User-Agent": "titanhold-agent-intake/0.1 (+https://titanhold.ca)",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-  if (options.githubToken && options.githubToken.trim().length > 0) {
-    headers.Authorization = `Bearer ${options.githubToken.trim()}`;
-  }
+  const token = options.githubToken?.trim() ?? "";
+  const useApiPrimary = token.length > 0;
+  const userAgent = "titanhold-agent-intake/0.1 (+https://titanhold.ca)";
 
   const fileCache = new Map<string, string>();
   let checkedCount = 0;
+  let sourceUsed = useApiPrimary ? "github-api" : "raw-github";
 
   for (const item of report.evidence) {
     let content = fileCache.get(item.file_path);
 
     if (content === undefined) {
       const encodedPath = encodeRepoPath(item.file_path);
-      const url = `https://api.github.com/repos/${encodeURIComponent(options.org)}/${encodeURIComponent(report.repo)}/contents/${encodedPath}?ref=${encodeURIComponent(report.commit_sha)}`;
+      const rawUrl = buildRawGitHubUrl(options.org, report.repo, report.commit_sha, encodedPath);
+      const apiUrl = buildGitHubApiUrl(options.org, report.repo, report.commit_sha, encodedPath);
 
       let resp: Response;
       try {
-        resp = await doFetch(url, { method: "GET", headers });
+        if (useApiPrimary) {
+          resp = await doFetch(apiUrl, {
+            method: "GET",
+            headers: {
+              Accept: "application/vnd.github.raw+json",
+              Authorization: `Bearer ${token}`,
+              "User-Agent": userAgent,
+              "X-GitHub-Api-Version": "2022-11-28",
+            },
+          });
+          if (resp.status === 403 || resp.status === 429) {
+            sourceUsed = "raw-github-fallback";
+            resp = await doFetch(rawUrl, {
+              method: "GET",
+              headers: { "User-Agent": userAgent },
+            });
+          }
+        } else {
+          resp = await doFetch(rawUrl, {
+            method: "GET",
+            headers: { "User-Agent": userAgent },
+          });
+        }
       } catch (err) {
         if (options.mode === "best_effort") {
           return {
@@ -116,7 +147,7 @@ export async function verifyGrounding(
           ok: false,
           status: "unverified_rate_limited",
           errorCode: "grounding_upstream_error",
-          errorMessage: "Unable to reach GitHub API to verify commit_sha and evidence; please retry.",
+          errorMessage: "Unable to reach GitHub to verify commit_sha and evidence; please retry.",
           notes: `Fetch error: ${String(err)}`,
         };
       }
@@ -136,7 +167,7 @@ export async function verifyGrounding(
         return {
           ok: true,
           status: "unverified_rate_limited",
-          notes: `GitHub API rate limit (HTTP ${resp.status}) encountered; staged for deferred verification.`,
+          notes: `GitHub rate limit (HTTP ${resp.status}) encountered; staged for deferred verification.`,
         };
       }
 
@@ -145,14 +176,14 @@ export async function verifyGrounding(
           return {
             ok: true,
             status: "unverified_rate_limited",
-            notes: `GitHub API returned HTTP ${resp.status}; accepted in best_effort mode.`,
+            notes: `GitHub returned HTTP ${resp.status}; accepted in best_effort mode.`,
           };
         }
         return {
           ok: false,
           status: "unverified_rate_limited",
           errorCode: "grounding_upstream_error",
-          errorMessage: `GitHub API returned unexpected HTTP ${resp.status} during grounding verification.`,
+          errorMessage: `GitHub returned unexpected HTTP ${resp.status} during grounding verification.`,
           notes: `Upstream HTTP ${resp.status}`,
         };
       }
@@ -199,6 +230,6 @@ export async function verifyGrounding(
   return {
     ok: true,
     status: "verified",
-    notes: `Verified ${checkedCount} evidence item(s) against ${options.org}/${report.repo}@${report.commit_sha.slice(0, 12)}.`,
+    notes: `Verified ${checkedCount} evidence item(s) via ${sourceUsed} against ${options.org}/${report.repo}@${report.commit_sha.slice(0, 12)}.`,
   };
 }
