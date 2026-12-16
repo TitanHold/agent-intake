@@ -1,0 +1,33 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  // Zero-cost architecture:
+  // - Cloudflare Workers Free (100,000 req/day, 10 ms CPU/req, $0/mo)
+  // - Cloudflare D1 Free (5M reads/day, 100k writes/day, 5 GB, $0/mo)
+  // - Stateless Streamable HTTP MCP (NO Durable Objects, NO R2, NO Workers AI)
+  "name": "titanhold-agent-intake",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "intake.titanhold.ca",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "POW_DIFFICULTY_BITS": "20",
+    "POW_TTL_SECONDS": "600",
+    "MAX_BODY_BYTES": "65536",
+    "GROUNDING_MODE": "strict",
+    "GITHUB_ORG": "TitanHold"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "titanhold-agent-intake",
+      "database_id": "<D1_DATABASE_ID>",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

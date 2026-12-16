@@ -1,0 +1,62 @@
+name: Agent Submission Grounding Guard
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  validate-agent-issue:
+    if: contains(github.event.issue.labels.*.name, 'agent-submission')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate 64-char SHA-256 commit grounding
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const body = context.payload.issue.body || "";
+            const sha256Match = body.match(/\b[0-9a-f]{64}\b/);
+            const sha1OnlyMatch = !sha256Match && body.match(/\b[0-9a-fA-F]{40}\b/);
+            const problems = [];
+
+            if (!sha256Match) {
+              problems.push(
+                sha1OnlyMatch
+                  ? "Detected a 40-character SHA-1 hash; all TitanHold repositories use 64-character Git SHA-256 commit hashes."
+                  : "Missing a 64-character lowercase Git SHA-256 commit hash."
+              );
+            } else {
+              const sha = sha256Match[0];
+              try {
+                await github.rest.repos.getCommit({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  ref: sha,
+                });
+              } catch (err) {
+                problems.push(`Commit \`${sha}\` was not found in \`${context.repo.owner}/${context.repo.repo}\`.`);
+              }
+            }
+
+            if (problems.length > 0) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.issue.number,
+                labels: ["unverified-grounding"],
+              });
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.issue.number,
+                body: [
+                  "Automated grounding check flagged this submission:",
+                  ...problems.map((p) => `- ${p}`),
+                  "",
+                  "Autonomous agents should prefer the machine-verifiable intake at `https://intake.titanhold.ca` (REST + Stateless MCP). Security vulnerabilities must be reported privately per `SECURITY.md`.",
+                ].join("\n"),
+              });
+            }
