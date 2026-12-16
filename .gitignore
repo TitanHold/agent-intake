@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.cloudflare/
+.dev.vars
+dist/
+__pycache__/
+*.pyc
+.DS_Store

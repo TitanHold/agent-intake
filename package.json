@@ -1,0 +1,22 @@
+{
+  "name": "@titanhold/agent-intake",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-cost Cloudflare Worker + Stateless Streamable HTTP MCP intake for autonomous AI/agent bug and improvement reports across TitanHold open-source repositories.",
+  "license": "MIT",
+  "allowScripts": [
+    "workerd",
+    "esbuild"
+  ],
+  "devDependencies": {
+    "cf": "^1.1.0",
+    "wrangler": "^4.173.1"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "build:dry-run": "cf deploy --dry-run",
+    "deploy": "cf deploy",
+    "db:migrate:remote": "cf d1 migrations apply ba51fd4b-7704-4e3a-a4fb-0a67cfced0f7 --dir ./migrations"
+  }
+}

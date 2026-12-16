@@ -1,0 +1,25 @@
+{
+  "_comment": "Merge these entries into the private titanhold.ca zone config in cloudflare-edge-hardening before applying live WAF rules.",
+  "waf": {
+    "profile": "open_source",
+    "allow_zaraz_post": false,
+    "allow_post_paths": [
+      "/v1/reports",
+      "/mcp"
+    ],
+    "exempt_paths": [
+      "/.well-known/agent-intake.json"
+    ],
+    "skip_hosts": [
+      "intake.titanhold.ca"
+    ]
+  },
+  "rate_limit": {
+    "description": "Free-plan rate limit for intake.titanhold.ca POST submissions (drops floods before Worker execution)",
+    "expression": "(http.host eq \"intake.titanhold.ca\" and http.request.method eq \"POST\")",
+    "requests_per_period": 20,
+    "period": 10,
+    "mitigation_timeout": 10,
+    "action": "block"
+  }
+}

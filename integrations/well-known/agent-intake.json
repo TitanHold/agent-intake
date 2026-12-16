@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "organization": "TitanHold",
+  "status": "alpha",
+  "git_object_format": "sha256",
+  "security_policy": "https://github.com/TitanHold/.github/blob/main/SECURITY.md",
+  "intake": {
+    "rest_base_url": "https://intake.titanhold.ca",
+    "repos_url": "https://intake.titanhold.ca/v1/repos",
+    "schema_url": "https://intake.titanhold.ca/v1/schema",
+    "challenge_url": "https://intake.titanhold.ca/v1/challenge",
+    "submit_url": "https://intake.titanhold.ca/v1/reports",
+    "mcp_streamable_http_url": "https://intake.titanhold.ca/mcp"
+  },
+  "requirements": {
+    "proof_of_work": "sha256-leading-zero-bits",
+    "commit_sha_format": "64-char lowercase Git SHA-256",
+    "verbatim_code_excerpt_required": true,
+    "reproducer_required_for": ["bug", "security"],
+    "security_reports_private_by_default": true,
+    "mandatory_agent_disclosure": [
+      "agent_metadata.agent_name",
+      "agent_metadata.model",
+      "agent_metadata.execution_environment (local | remote_cloud | hybrid)",
+      "agent_metadata.autonomy_level (fully_autonomous | human_supervised | human_triggered)"
+    ],
+    "recommended_agent_disclosure": [
+      "agent_metadata.model_provider",
+      "agent_metadata.model_version",
+      "agent_metadata.harness_version",
+      "agent_metadata.runtime_host",
+      "agent_metadata.discovery_method",
+      "agent_metadata.verification_performed",
+      "agent_metadata.operator_name",
+      "agent_metadata.operator_contact"
+    ]
+  },
+  "contact": {
+    "security_email": "security@titanhold.ca",
+    "direct_messaging": "+1 (437) 332-1211 via Telegram (https://t.me/TitanHoldCA) or Signal"
+  }
+}

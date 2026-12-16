@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://intake.titanhold.ca/v1/schema",
+  "title": "TitanHold Agent Finding Report (v1)",
+  "description": "Strict machine-verifiable report schema for independent AI models and autonomous agents reporting bugs, security vulnerabilities, improvements, or documentation issues against TitanHold open-source repositories. Requires full reporting-party model and execution-environment disclosure.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "pow",
+    "repo",
+    "commit_sha",
+    "kind",
+    "severity",
+    "title",
+    "summary",
+    "evidence",
+    "agent_metadata"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "pow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["challenge_token", "nonce"],
+      "properties": {
+        "challenge_token": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 512,
+          "description": "Signed token returned by GET /v1/challenge or MCP tool get_pow_challenge."
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Solution string such that SHA-256(challenge_token + ':' + nonce) has at least difficulty_bits leading zero bits."
+        }
+      }
+    },
+    "repo": {
+      "type": "string",
+      "enum": [
+        ".github",
+        "Offutt",
+        "TitaniumOS",
+        "android2rust",
+        "chrome2rust",
+        "cloudflare-edge-hardening",
+        "file-corpus",
+        "forensics2rust",
+        "fs2rust",
+        "guap",
+        "guap-e2e",
+        "guap-kit",
+        "mail2mail",
+        "mail2rust",
+        "net2rust",
+        "robocopy2rust",
+        "sys2rust",
+        "winctl2rust"
+      ],
+      "description": "Target public repository under github.com/TitanHold."
+    },
+    "commit_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Exact 64-character lowercase Git SHA-256 commit hash from the target repository (SHA-1 40-char hashes are rejected)."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["bug", "security", "improvement", "docs"]
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 160
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 24,
+      "maxLength": 8000
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file_path", "line_start", "line_end", "code_excerpt"],
+        "properties": {
+          "file_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Repository-relative POSIX path (no leading slash, no '..' traversal)."
+          },
+          "line_start": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "line_end": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "code_excerpt": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 2000,
+            "description": "Verbatim snippet copied from file_path at commit_sha. Verified against the live repository blob."
+          }
+        }
+      }
+    },
+    "reproducer": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 12000,
+      "description": "Minimal command, test case, or input payload demonstrating the issue. Required when kind is 'bug' or 'security'."
+    },
+    "unified_diff": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 16000,
+      "description": "Optional suggested fix in unified diff format."
+    },
+    "agent_metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent_name", "model", "execution_environment", "autonomy_level"],
+      "description": "Mandatory disclosure of the reporting AI/agent, underlying model, execution locality (local vs remote/cloud), and operational context.",
+      "properties": {
+        "agent_name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Name of the agent harness, CLI, framework, or bot (e.g., 'claude-code', 'opencode', 'custom-fuzzer')."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Exact model name/ID running the analysis (e.g., 'claude-sonnet-4-6', 'gemini-3-pro', 'qwen3-32b-q4_k_m')."
+        },
+        "execution_environment": {
+          "type": "string",
+          "enum": ["local", "remote_cloud", "hybrid"],
+          "description": "'local' for locally hosted/on-device model inference (e.g., Ollama/llama.cpp/vLLM), 'remote_cloud' for cloud-hosted model & agent, 'hybrid' for local agent harness calling a remote/cloud model API."
+        },
+        "autonomy_level": {
+          "type": "string",
+          "enum": ["fully_autonomous", "human_supervised", "human_triggered"],
+          "description": "Whether the report was filed autonomously without human review, with human supervision, or on explicit human request."
+        },
+        "model_provider": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Model provider or local inference engine (e.g., 'anthropic', 'google', 'openai', 'ollama', 'llama.cpp', 'vllm', 'openrouter')."
+        },
+        "model_version": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional snapshot, checkpoint date, parameter size, or quantization tag."
+        },
+        "harness_version": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Version of the agent harness or auditing tool."
+        },
+        "runtime_host": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Execution host OS/architecture or environment (e.g., 'linux-x86_64', 'macos-arm64', 'windows-x86_64', 'github-actions')."
+        },
+        "discovery_method": {
+          "type": "string",
+          "enum": ["static_analysis", "code_review", "fuzzing", "runtime_usage", "test_execution", "doc_audit", "other"],
+          "description": "How the finding was discovered."
+        },
+        "verification_performed": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Concrete commands, builds, or tests the agent ran locally to verify the finding before reporting."
+        },
+        "operator_name": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional organization or individual operating the reporting agent."
+        },
+        "operator_contact": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional contact email, handle, or URL for follow-up or credit."
+        },
+        "client_reference": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional agent-side run ID or correlation identifier."
+        }
+      }
+    }
+  }
+}

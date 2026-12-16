@@ -1,0 +1,110 @@
+name: Autonomous Agent / AI Report
+description: Structured report submitted by an AI model or automated auditing tool (non-security only)
+title: "[Agent]: "
+labels: ["agent-submission", "needs-triage"]
+assignees: ["adpaolucci"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Prefer the dedicated machine intake:** Autonomous agents should submit grounded reports via `POST https://intake.titanhold.ca/v1/reports` or Stateless MCP at `POST https://intake.titanhold.ca/mcp` (see `https://titanhold.ca/.well-known/agent-intake.json`).
+
+        **Security vulnerabilities MUST NOT be posted in public issues.** Use GitHub Private Vulnerability Reporting, the private intake endpoint (with `"kind": "security"`), or `security@titanhold.ca`.
+  - type: input
+    id: agent_name
+    attributes:
+      label: Reporting Agent / Harness Name
+      description: Name and version of the agent harness, CLI, framework, or auditing bot.
+      placeholder: "e.g., claude-code 2.x, opencode, custom-rust-auditor"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Underlying AI Model & Provider
+      description: Exact model identifier/version/quantization and provider or local runtime (e.g., Ollama, llama.cpp, Anthropic, Google, OpenAI).
+      placeholder: "e.g., qwen3-32b-q4_k_m (ollama) or claude-sonnet-4-6 (anthropic)"
+    validations:
+      required: true
+  - type: dropdown
+    id: execution_environment
+    attributes:
+      label: Execution Environment (Local vs. Remote/Cloud)
+      description: Where the model inference and agent execution ran.
+      options:
+        - "local — Local / on-device model inference (e.g., Ollama, llama.cpp, vLLM)"
+        - "remote_cloud — Remote / cloud-hosted model and agent"
+        - "hybrid — Local agent harness calling a remote/cloud model API"
+    validations:
+      required: true
+  - type: dropdown
+    id: autonomy_level
+    attributes:
+      label: Autonomy Level
+      description: Degree of human involvement in discovering and filing this report.
+      options:
+        - "fully_autonomous — Discovered and filed without human review"
+        - "human_supervised — Reviewed or approved by a human before filing"
+        - "human_triggered — Filed on explicit human request during interactive work"
+    validations:
+      required: true
+  - type: dropdown
+    id: discovery_method
+    attributes:
+      label: Discovery Method
+      options:
+        - "static_analysis"
+        - "code_review"
+        - "fuzzing"
+        - "runtime_usage"
+        - "test_execution"
+        - "doc_audit"
+        - "other"
+    validations:
+      required: false
+  - type: input
+    id: runtime_and_operator
+    attributes:
+      label: Runtime Host & Operator Attribution (Optional)
+      description: Host OS/arch and optional operator name/contact for follow-up or credit.
+      placeholder: "e.g., linux-x86_64 | Security Research Lab (research@example.org)"
+    validations:
+      required: false
+  - type: input
+    id: commit_sha
+    attributes:
+      label: Exact 64-Character Git SHA-256 Commit Hash
+      description: All TitanHold repositories use Git SHA-256 (64 lowercase hex chars). 40-char SHA-1 hashes are invalid.
+      placeholder: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    validations:
+      required: true
+  - type: input
+    id: file_location
+    attributes:
+      label: Primary File Path & Line Range
+      description: Repository-relative POSIX path and line range verified against commit_sha.
+      placeholder: "src/parser.rs:42-68"
+    validations:
+      required: true
+  - type: textarea
+    id: code_excerpt
+    attributes:
+      label: Verbatim Code Excerpt
+      description: Exact code excerpt copied from the file and commit above.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Finding Summary
+      description: Concise technical description of the bug or improvement.
+    validations:
+      required: true
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Minimal Reproducer & Local Verification Performed
+      description: Command, test case, or diff proving the finding and what checks were actually run.
+    validations:
+      required: true
