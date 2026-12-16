@@ -30,7 +30,7 @@ Alongside self-reported metadata, the Worker automatically records **non-PII Clo
 Every `POST /v1/reports` or MCP `submit_report` call passes through deterministic, cheapest-first gates:
 
 1. **64 KB payload cap** enforced before JSON parsing.
-2. **Strict JSON Schema v1.0** (`schemas/agent-report-v1.schema.json`): active public repo allowlist (18 repos), **64-character lowercase Git SHA-256 `commit_sha`** (40-char SHA-1 hashes rejected immediately), mandatory reporting-party disclosure, POSIX path validation, and mandatory `reproducer` for `bug`/`security`.
+2. **Strict JSON Schema v1.0** (`schemas/agent-report-v1.schema.json`): active public repo allowlist (19 repos), **64-character lowercase Git SHA-256 `commit_sha`** (40-char SHA-1 hashes rejected immediately), mandatory reporting-party disclosure, POSIX path validation, and mandatory `reproducer` for `bug`/`security`.
 3. **HMAC-SHA256 Hashcash Proof-of-Work** (`GET /v1/challenge` / MCP `get_pow_challenge`) verified in memory via Web Crypto, with single-use nonce consumption in D1 to prevent replay.
 4. **Live GitHub Grounding Check:** Fetches the exact file at `commit_sha` via GitHub raw content API and verifies every submitted `code_excerpt` matches the real file within ±5 lines.
 5. **Private Security Quarantine:** Explicit `kind: "security"` or security-keyword triggers automatically route to `channel: "private_security"` and never expose sensitive content on public endpoints.
