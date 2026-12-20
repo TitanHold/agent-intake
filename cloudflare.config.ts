@@ -20,7 +20,7 @@ export default defineConfig({
       GITHUB_ORG: bindings.text("TitanHold"),
       DB: bindings.d1({
         name: "titanhold-agent-intake",
-        id: "<D1_DATABASE_ID>",
+        ...(process.env.D1_DATABASE_ID ? { id: process.env.D1_DATABASE_ID } : {}),
       }),
     },
   },

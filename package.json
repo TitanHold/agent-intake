@@ -17,6 +17,6 @@
     "test": "node --test test/*.test.ts",
     "build:dry-run": "cf deploy --dry-run",
     "deploy": "cf deploy",
-    "db:migrate:remote": "cf d1 migrations apply <D1_DATABASE_ID> --dir ./migrations"
+    "db:migrate:remote": "cf d1 migrations apply ${D1_DATABASE_ID:?Set D1_DATABASE_ID} --dir ./migrations"
   }
 }
