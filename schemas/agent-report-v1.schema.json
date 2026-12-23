@@ -44,10 +44,13 @@
       "type": "string",
       "enum": [
         ".github",
+        "EyeEh",
         "Offutt",
         "TitaniumOS",
+        "agent-intake",
         "android2rust",
         "chrome2rust",
+        "cloudflare-edge-hardening",
         "file-corpus",
         "forensics2rust",
         "fs2rust",
@@ -59,6 +62,9 @@
         "net2rust",
         "robocopy2rust",
         "sys2rust",
+        "titanhold-level",
+        "titanhold-synology",
+        "titanhold-unifi",
         "winctl2rust"
       ],
       "description": "Target public repository under github.com/TitanHold."
