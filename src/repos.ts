@@ -8,10 +8,13 @@ export interface RepoDescriptor {
 // Live-verified public non-archived TitanHold OSS repositories (all Git SHA-256).
 export const TITANHOLD_PUBLIC_REPOS: readonly RepoDescriptor[] = [
   { name: ".github", default_branch: "main", category: "org", description: "Organization health files, templates, and policies" },
+  { name: "EyeEh", default_branch: "main", category: "infrastructure", description: "Zero-cost Cloudflare Free-tier public status platform monitoring essential web services for Canadian business operations" },
   { name: "Offutt", default_branch: "main", category: "ota", description: "Zero-telemetry pure-Rust Omaha v3 OTA server and hybrid PQC signing CLI" },
   { name: "TitaniumOS", default_branch: "main", category: "os", description: "Security-hardened, de-Googled ChromiumOS fork (amd64-titanium)" },
+  { name: "agent-intake", default_branch: "main", category: "infrastructure", description: "Zero-cost Cloudflare Worker and stateless Streamable HTTP MCP intake for autonomous AI/agent reports" },
   { name: "android2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust Android/ADB administration and diagnostics suite" },
   { name: "chrome2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust Chromium/browser administration and inspection suite" },
+  { name: "cloudflare-edge-hardening", default_branch: "main", category: "infrastructure", description: "Zero-dependency Python Cloudflare Free-plan WAF and edge hardening toolkit" },
   { name: "file-corpus", default_branch: "main", category: "testing", description: "Spec-built reference file corpora for parser fuzzing and forensics regression testing" },
   { name: "forensics2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust digital forensics analysis suite" },
   { name: "fs2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust filesystem inspection and administration suite" },
@@ -23,6 +26,9 @@ export const TITANHOLD_PUBLIC_REPOS: readonly RepoDescriptor[] = [
   { name: "net2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust network diagnostics and administration suite" },
   { name: "robocopy2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust deterministic file synchronization suite" },
   { name: "sys2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust system diagnostics and administration suite" },
+  { name: "titanhold-level", default_branch: "main", category: "infrastructure", description: "Level.io RMM PowerShell scripts, REST API v2 tooling, blueprints, and operational knowledge base" },
+  { name: "titanhold-synology", default_branch: "main", category: "infrastructure", description: "Skills, Python WebAPI toolkit, MCP server, DSM ash scripts, blueprints, and knowledge base for Synology NAS (DSM 7.x)" },
+  { name: "titanhold-unifi", default_branch: "main", category: "infrastructure", description: "Skills, scripts, and knowledge base for UniFi Site Manager API, Cloud Connector, local Integration APIs, and CLI runbooks" },
   { name: "winctl2rust", default_branch: "main", category: "guap", description: "GUAP pure-Rust Windows system administration suite" },
 ] as const;
 

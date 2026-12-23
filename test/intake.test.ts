@@ -132,6 +132,20 @@ test("zero-cost invariants: no runtime npm dependencies, no Durable Objects, no 
     schemaFile.properties.repo.enum,
     TITANHOLD_PUBLIC_REPOS.map((r) => r.name),
   );
+  assert.equal(TITANHOLD_PUBLIC_REPOS.length, 23);
+  for (const expectedRepo of [
+    "EyeEh",
+    "agent-intake",
+    "cloudflare-edge-hardening",
+    "titanhold-level",
+    "titanhold-synology",
+    "titanhold-unifi",
+  ]) {
+    assert.ok(
+      schemaFile.properties.repo.enum.includes(expectedRepo),
+      `Expected ${expectedRepo} in public repo allowlist`,
+    );
+  }
   assert.ok(schemaFile.required.includes("agent_metadata"));
   assert.deepEqual(schemaFile.properties.agent_metadata.required, [
     "agent_name",
