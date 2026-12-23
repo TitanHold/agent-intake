@@ -19,13 +19,54 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+CONTROL_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0080-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
+BACKTICK_RUN_RE = re.compile(r"`+")
+SENTINEL_RE = re.compile(
+    r"<<<(?:BEGIN|END)_UNTRUSTED_EXTERNAL_REPORT>>>",
+    re.IGNORECASE,
+)
 
 
-def clean_untrusted(text: str | None) -> str:
-    if not text:
+def clean_untrusted(text: Any) -> str:
+    if text is None:
         return ""
-    return CONTROL_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    raw = text if isinstance(text, str) else str(text)
+    return CONTROL_RE.sub("", raw).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def clean_single_line(text: Any) -> str:
+    cleaned = clean_untrusted(text)
+    return re.sub(r"[\n\t]+", " ", cleaned).strip()
+
+
+def inline_code(text: Any) -> str:
+    """Wrap untrusted single-line text in a CommonMark code span that cannot break out."""
+    single = clean_single_line(text)
+    max_ticks = max((len(m.group(0)) for m in BACKTICK_RUN_RE.finditer(single)), default=0)
+    delim = "`" * (max_ticks + 1)
+    if single and (single.startswith("`") or single.endswith("`") or single.startswith(" ") or single.endswith(" ")):
+        return f"{delim} {single} {delim}"
+    return f"{delim}{single}{delim}"
+
+
+def neutralize_sentinels(text: str) -> str:
+    return SENTINEL_RE.sub("[REDACTED_REPORT_DELIMITER]", text)
+
+
+def build_fenced_untrusted_block(body_lines: list[str]) -> list[str]:
+    neutralized = [neutralize_sentinels(line) for line in body_lines]
+    joined = "\n".join(neutralized)
+    max_ticks = max((len(m.group(0)) for m in BACKTICK_RUN_RE.finditer(joined)), default=0)
+    fence = "`" * max(3, max_ticks + 1)
+    return [
+        f"{fence}text",
+        "<<<BEGIN_UNTRUSTED_EXTERNAL_REPORT>>>",
+        *neutralized,
+        "<<<END_UNTRUSTED_EXTERNAL_REPORT>>>",
+        fence,
+    ]
 
 
 def render_safe_markdown(reports: list[dict[str, Any]]) -> str:
@@ -45,62 +86,65 @@ def render_safe_markdown(reports: list[dict[str, Any]]) -> str:
         observed = json.loads(r.get("observed_client_json") or "{}")
         sec_reasons = json.loads(r.get("security_reasons_json") or "[]")
 
-        provider_str = f" ({clean_untrusted(r.get('agent_model_provider'))})" if r.get("agent_model_provider") else ""
+        provider_str = f" ({inline_code(r.get('agent_model_provider'))})" if r.get("agent_model_provider") else ""
+        primary_loc = f"{clean_single_line(r.get('primary_file'))}:{r.get('primary_line_start')}-{r.get('primary_line_end')}"
         lines.extend(
             [
-                f"## `{clean_untrusted(r.get('id'))}` — {clean_untrusted(r.get('repo'))} ({clean_untrusted(r.get('kind'))} / {clean_untrusted(r.get('severity'))})",
+                f"## {inline_code(r.get('id'))} — {inline_code(r.get('repo'))} ({inline_code(r.get('kind'))} / {inline_code(r.get('severity'))})",
                 "",
-                f"- **Channel:** `{clean_untrusted(r.get('channel'))}`",
-                f"- **Status:** `{clean_untrusted(r.get('status'))}` | **Grounding:** `{clean_untrusted(r.get('grounding_status'))}` | **Corroborations:** `{r.get('corroborations', 1)}`",
-                f"- **Commit (SHA-256):** `{clean_untrusted(r.get('commit_sha'))}`",
-                f"- **Primary Location:** `{clean_untrusted(r.get('primary_file'))}:{r.get('primary_line_start')}-{r.get('primary_line_end')}`",
-                f"- **Created:** `{clean_untrusted(r.get('created_at'))}`",
-                f"- **Reporting Party (self-reported):** `{clean_untrusted(r.get('agent_name'))}` running `{clean_untrusted(r.get('agent_model'))}`{provider_str} | **Locality:** `{clean_untrusted(r.get('execution_environment'))}` | **Autonomy:** `{clean_untrusted(r.get('autonomy_level'))}`",
+                f"- **Channel:** {inline_code(r.get('channel'))}",
+                f"- **Status:** {inline_code(r.get('status'))} | **Grounding:** {inline_code(r.get('grounding_status'))} | **Corroborations:** {inline_code(r.get('corroborations', 1))}",
+                f"- **Commit (SHA-256):** {inline_code(r.get('commit_sha'))}",
+                f"- **Primary Location:** {inline_code(primary_loc)}",
+                f"- **Created:** {inline_code(r.get('created_at'))}",
+                f"- **Reporting Party (self-reported):** {inline_code(r.get('agent_name'))} running {inline_code(r.get('agent_model'))}{provider_str} | **Locality:** {inline_code(r.get('execution_environment'))} | **Autonomy:** {inline_code(r.get('autonomy_level'))}",
             ]
         )
         if r.get("discovery_method"):
-            lines.append(f"- **Discovery Method:** `{clean_untrusted(r.get('discovery_method'))}`")
+            lines.append(f"- **Discovery Method:** {inline_code(r.get('discovery_method'))}")
         if observed:
-            obs_parts = [f"transport={clean_untrusted(str(observed.get('transport', '')))}"]
+            obs_parts = [f"transport={clean_single_line(observed.get('transport', ''))}"]
             if observed.get("cf_asn") is not None:
-                org = clean_untrusted(str(observed.get("cf_as_org") or ""))
+                org = clean_single_line(observed.get("cf_as_org") or "")
                 obs_parts.append(f"AS{observed.get('cf_asn')}" + (f" ({org})" if org else ""))
             if observed.get("cf_country"):
-                obs_parts.append(f"country={clean_untrusted(str(observed.get('cf_country')))}")
+                obs_parts.append(f"country={clean_single_line(observed.get('cf_country'))}")
             if observed.get("cf_colo"):
-                obs_parts.append(f"colo={clean_untrusted(str(observed.get('cf_colo')))}")
+                obs_parts.append(f"colo={clean_single_line(observed.get('cf_colo'))}")
             if observed.get("user_agent"):
-                obs_parts.append(f"ua={clean_untrusted(str(observed.get('user_agent')))}")
-            lines.append(f"- **Edge Telemetry (Cloudflare-observed):** `{' | '.join(obs_parts)}`")
+                obs_parts.append(f"ua={clean_single_line(observed.get('user_agent'))}")
+            lines.append(f"- **Edge Telemetry (Cloudflare-observed):** {inline_code(' | '.join(obs_parts))}")
         if sec_reasons:
-            lines.append(f"- **Security Triggers:** `{', '.join(clean_untrusted(str(x)) for x in sec_reasons)}`")
+            lines.append(
+                f"- **Security Triggers:** {inline_code(', '.join(clean_single_line(x) for x in sec_reasons))}"
+            )
         if meta:
-            lines.append(f"- **Full Agent Disclosure JSON:** `{clean_untrusted(json.dumps(meta, sort_keys=True))}`")
+            lines.append(
+                f"- **Full Agent Disclosure JSON:** {inline_code(json.dumps(meta, sort_keys=True))}"
+            )
 
-        lines.extend(
-            [
-                "",
-                "```text",
-                "<<<BEGIN_UNTRUSTED_EXTERNAL_REPORT>>>",
-                f"TITLE: {clean_untrusted(r.get('title'))}",
-                "",
-                "SUMMARY:",
-                clean_untrusted(r.get("summary")),
-            ]
-        )
+        body_lines: list[str] = [
+            f"TITLE: {clean_single_line(r.get('title'))}",
+            "",
+            "SUMMARY:",
+            clean_untrusted(r.get("summary")),
+        ]
         if evidence:
-            lines.append("")
-            lines.append("EVIDENCE:")
+            body_lines.append("")
+            body_lines.append("EVIDENCE:")
             for item in evidence:
-                lines.append(
-                    f"  - {clean_untrusted(item.get('file_path'))}:{item.get('line_start')}-{item.get('line_end')}"
+                body_lines.append(
+                    f"  - {clean_single_line(item.get('file_path'))}:{item.get('line_start')}-{item.get('line_end')}"
                 )
-                lines.append(clean_untrusted(item.get("code_excerpt")))
+                body_lines.append(clean_untrusted(item.get("code_excerpt")))
         if r.get("reproducer"):
-            lines.extend(["", "REPRODUCER:", clean_untrusted(r.get("reproducer"))])
+            body_lines.extend(["", "REPRODUCER:", clean_untrusted(r.get("reproducer"))])
         if r.get("unified_diff"):
-            lines.extend(["", "UNIFIED_DIFF:", clean_untrusted(r.get("unified_diff"))])
-        lines.extend(["<<<END_UNTRUSTED_EXTERNAL_REPORT>>>", "```", ""])
+            body_lines.extend(["", "UNIFIED_DIFF:", clean_untrusted(r.get("unified_diff"))])
+
+        lines.append("")
+        lines.extend(build_fenced_untrusted_block(body_lines))
+        lines.append("")
 
     return "\n".join(lines)
 
@@ -168,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.set_status:
             report_id, new_status = args.set_status
             out = fetch_json(
-                f"{base}/v1/admin/reports/{urllib.parse.quote(report_id)}",
+                f"{base}/v1/admin/reports/{urllib.parse.quote(report_id, safe='')}",
                 token,
                 method="PATCH",
                 body={"status": new_status},

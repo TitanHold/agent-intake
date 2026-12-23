@@ -6,7 +6,9 @@ import test from "node:test";
 import { createWorkerHandler } from "../src/index.ts";
 import { countLeadingZeroBits, issueChallenge, verifyChallengeSolution } from "../src/pow.ts";
 import { TITANHOLD_PUBLIC_REPOS } from "../src/repos.ts";
-import type { Env } from "../src/types.ts";
+import { sanitizeText } from "../src/schema.ts";
+import { consumeNonce } from "../src/storage.ts";
+import type { D1Database, Env } from "../src/types.ts";
 import { createInMemoryD1 } from "./d1_sqlite_shim.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -439,11 +441,17 @@ test("REST API captures self-reported disclosure + Cloudflare edge telemetry, de
       agent_model: string;
       execution_environment: string;
       observed_client_json: string;
+      security_reasons_json: string;
     }>;
   };
   assert.equal(adminJson.count, 1);
   assert.equal(adminJson.reports[0].agent_model, "qwen3-32b-q4_k_m");
   assert.equal(adminJson.reports[0].execution_environment, "local");
+  const secReasons = JSON.parse(adminJson.reports[0].security_reasons_json) as string[];
+  assert.ok(
+    secReasons.includes("keyword:path_traversal"),
+    `Expected escalated security_reasons_json to preserve keyword:path_traversal, got ${JSON.stringify(secReasons)}`,
+  );
   const observed = JSON.parse(adminJson.reports[0].observed_client_json) as Record<string, unknown>;
   assert.equal(observed.transport, "rest");
   assert.equal(observed.cf_asn, 812);
@@ -665,4 +673,327 @@ test("Grounding uses authenticated api.github.com when GITHUB_TOKEN is set and f
   assert.equal(res2.status, 201);
   const body2 = (await res2.json()) as { grounding_status: string };
   assert.equal(body2.grounding_status, "verified");
+});
+
+test("Grounding rejects GitHub Contents API directory JSON responses and enforces streaming byte limits", async () => {
+  const dirApiUrl = `https://api.github.com/repos/TitanHold/guap/contents/src?ref=${TEST_SHA256_COMMIT}`;
+  const fileApiUrl = `https://api.github.com/repos/TitanHold/guap/contents/src/header.rs?ref=${TEST_SHA256_COMMIT}`;
+  const bigRawUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/huge.rs`;
+
+  // 1. Directory path under GITHUB_TOKEN returns HTTP 200 application/json -> must be rejected (422)
+  const dirEnv = makeEnv({ GITHUB_TOKEN: "ghp_test_public_ro_token" });
+  const dirHandler = createWorkerHandler({
+    fetcher: (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === dirApiUrl) {
+        return new Response(
+          JSON.stringify([{ name: "header.rs", path: "src/header.rs", type: "file" }]),
+          { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } },
+        );
+      }
+      if (url === fileApiUrl) {
+        return new Response(SAMPLE_RUST_FILE, {
+          status: 200,
+          headers: { "Content-Type": "application/vnd.github.raw+json; charset=utf-8" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const chDir = (await (
+    await dirHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), dirEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonceDir = await solvePow(chDir.challenge_token, chDir.difficulty_bits);
+  const dirRes = await dirHandler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        makeValidPayload(chDir.challenge_token, nonceDir, {
+          evidence: [
+            {
+              file_path: "src",
+              line_start: 1,
+              line_end: 1,
+              code_excerpt: '"name":"header.rs","path":"src/header.rs"',
+            },
+          ],
+        }),
+      ),
+    }),
+    dirEnv,
+  );
+  assert.equal(dirRes.status, 422);
+  const dirBody = (await dirRes.json()) as { error: string };
+  assert.equal(dirBody.error, "commit_or_file_not_found");
+
+  // Regular file with application/vnd.github.raw+json still succeeds
+  const chFile = (await (
+    await dirHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), dirEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonceFile = await solvePow(chFile.challenge_token, chFile.difficulty_bits);
+  const fileRes = await dirHandler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(chFile.challenge_token, nonceFile)),
+    }),
+    dirEnv,
+  );
+  assert.equal(fileRes.status, 201);
+
+  // 2. Streaming oversized remote file without Content-Length cancels early and returns 422
+  let remoteChunksEmitted = 0;
+  let remoteCancelled = false;
+  const bigHandler = createWorkerHandler({
+    fetcher: (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === bigRawUrl) {
+        const chunk = new Uint8Array(64 * 1024).fill(65); // 64 KB of 'A'
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            remoteChunksEmitted += 1;
+            if (remoteChunksEmitted <= 20) {
+              controller.enqueue(chunk);
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            remoteCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const bigEnv = makeEnv();
+  const chBig = (await (
+    await bigHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), bigEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonceBig = await solvePow(chBig.challenge_token, chBig.difficulty_bits);
+  const bigRes = await bigHandler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        makeValidPayload(chBig.challenge_token, nonceBig, {
+          evidence: [
+            {
+              file_path: "src/huge.rs",
+              line_start: 1,
+              line_end: 1,
+              code_excerpt: "AAAAAAAAAAAAAAAAAAAA",
+            },
+          ],
+        }),
+      ),
+    }),
+    bigEnv,
+  );
+  assert.equal(bigRes.status, 422);
+  const bigBody = (await bigRes.json()) as { error: string };
+  assert.equal(bigBody.error, "evidence_file_too_large");
+  assert.equal(remoteCancelled, true);
+  assert.ok(remoteChunksEmitted < 20, `Expected early stream cancel, emitted ${remoteChunksEmitted} chunks`);
+
+  // 3. Streaming oversized request body without Content-Length cancels early and returns 413
+  let reqChunksEmitted = 0;
+  let reqCancelled = false;
+  const oversizedReqStream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      reqChunksEmitted += 1;
+      if (reqChunksEmitted <= 20) {
+        controller.enqueue(new Uint8Array(16 * 1024).fill(120));
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      reqCancelled = true;
+    },
+  });
+  const streamReq = new Request("https://intake.titanhold.ca/v1/reports", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: oversizedReqStream,
+    duplex: "half",
+  } as RequestInit);
+  const streamRes = await bigHandler.fetch(streamReq, bigEnv);
+  assert.equal(streamRes.status, 413);
+  assert.equal(reqCancelled, true);
+  assert.ok(reqChunksEmitted < 20, `Expected early request cancel, emitted ${reqChunksEmitted} chunks`);
+});
+
+test("Hardening: C1/BiDi sanitization, whitespace nonce validation, atomic nonce errors, concurrent dedup, and MCP clock", async () => {
+  // 1. C1 control (8-bit CSI U+009B) and BiDi override characters are stripped
+  const dirty = "hello\u009b31m\u202eevil\u2066world\x1b[0m";
+  assert.equal(sanitizeText(dirty), "hello31mevilworld[0m");
+
+  // 2. Whitespace-only pow.nonce fails schema validation with 400
+  const env = makeEnv();
+  const fixedNow = 1_800_000_000_000;
+  const expectedUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/header.rs`;
+  const handler = createWorkerHandler({
+    nowMs: () => fixedNow,
+    fetcher: makeMockFetcher({
+      [expectedUrl]: { status: 200, body: SAMPLE_RUST_FILE },
+    }),
+  });
+  const chResp = await handler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), env);
+  const ch = (await chResp.json()) as { challenge_token: string; difficulty_bits: number; expires_at: number };
+  assert.equal(ch.expires_at, Math.floor(fixedNow / 1000) + 600);
+
+  const wsNonceResp = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(ch.challenge_token, "   ")),
+    }),
+    env,
+  );
+  assert.equal(wsNonceResp.status, 400);
+
+  // 3. MCP get_pow_challenge respects injected runtime.nowMs
+  const mcpChResp = (await (
+    await handler.fetch(
+      new Request("https://intake.titanhold.ca/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/call",
+          params: { name: "get_pow_challenge", arguments: {} },
+        }),
+      }),
+      env,
+    )
+  ).json()) as { result: { structuredContent: { expires_at: number } } };
+  assert.equal(mcpChResp.result.structuredContent.expires_at, Math.floor(fixedNow / 1000) + 600);
+
+  // 4. consumeNonce propagates real D1 failures instead of masking them as replay
+  const brokenDb: D1Database = {
+    prepare() {
+      return {
+        bind() {
+          return this;
+        },
+        async first() {
+          throw new Error("D1 unavailable");
+        },
+        async all() {
+          throw new Error("D1 unavailable");
+        },
+        async run() {
+          throw new Error("D1 unavailable");
+        },
+      };
+    },
+  };
+  await assert.rejects(() => consumeNonce(brokenDb, "cid-test", 2_000_000_000), /D1 unavailable/);
+
+  // 5. Concurrent submissions with identical fingerprint corroborate cleanly without 500
+  const chA = (await (
+    await handler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), env)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const chB = (await (
+    await handler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), env)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const [nonceA, nonceB] = await Promise.all([
+    solvePow(chA.challenge_token, chA.difficulty_bits),
+    solvePow(chB.challenge_token, chB.difficulty_bits),
+  ]);
+  const [resA, resB] = await Promise.all([
+    handler.fetch(
+      new Request("https://intake.titanhold.ca/v1/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(makeValidPayload(chA.challenge_token, nonceA)),
+      }),
+      env,
+    ),
+    handler.fetch(
+      new Request("https://intake.titanhold.ca/v1/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(makeValidPayload(chB.challenge_token, nonceB)),
+      }),
+      env,
+    ),
+  ]);
+  assert.deepEqual([resA.status, resB.status].sort(), [200, 201]);
+  const [bodyA, bodyB] = (await Promise.all([resA.json(), resB.json()])) as Array<{
+    id: string;
+    corroborations: number;
+  }>;
+  assert.equal(bodyA.id, bodyB.id);
+  assert.equal(Math.max(bodyA.corroborations, bodyB.corroborations), 2);
+
+  // 6. Explicitly force the INSERT OR IGNORE race path (stale null SELECT -> changes === 0 -> corroborate)
+  const raceDb = createInMemoryD1(MIGRATION_PATH);
+  let hideNextFingerprintLookup = false;
+  const racingDbProxy: D1Database = {
+    prepare(query: string) {
+      const stmt = raceDb.prepare(query);
+      if (query.includes("FROM reports WHERE fingerprint = ?")) {
+        return {
+          bind(...values: unknown[]) {
+            const bound = stmt.bind(...values);
+            return {
+              ...bound,
+              async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+                if (hideNextFingerprintLookup) {
+                  hideNextFingerprintLookup = false;
+                  return null;
+                }
+                return bound.first<T>(colName);
+              },
+            };
+          },
+          first: stmt.first.bind(stmt),
+          all: stmt.all.bind(stmt),
+          run: stmt.run.bind(stmt),
+        };
+      }
+      return stmt;
+    },
+  };
+  const raceEnv = makeEnv({ DB: racingDbProxy });
+  const chR1 = (await (
+    await handler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), raceEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonceR1 = await solvePow(chR1.challenge_token, chR1.difficulty_bits);
+  const resR1 = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(chR1.challenge_token, nonceR1)),
+    }),
+    raceEnv,
+  );
+  assert.equal(resR1.status, 201);
+  const bodyR1 = (await resR1.json()) as { id: string };
+
+  hideNextFingerprintLookup = true;
+  const chR2 = (await (
+    await handler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), raceEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonceR2 = await solvePow(chR2.challenge_token, chR2.difficulty_bits);
+  const resR2 = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(chR2.challenge_token, nonceR2)),
+    }),
+    raceEnv,
+  );
+  assert.equal(resR2.status, 200);
+  const bodyR2 = (await resR2.json()) as { id: string; deduplicated: boolean; corroborations: number };
+  assert.equal(bodyR2.id, bodyR1.id);
+  assert.equal(bodyR2.deduplicated, true);
+  assert.equal(bodyR2.corroborations, 2);
 });
