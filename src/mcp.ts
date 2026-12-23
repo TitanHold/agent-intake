@@ -10,6 +10,7 @@ export interface McpToolHandlerDeps {
   }>;
   powDifficultyBits: number;
   powTtlSeconds: number;
+  nowMs?: number;
 }
 
 interface JsonRpcRequest {
@@ -186,6 +187,7 @@ export async function handleMcpJsonRpc(
         env.POW_SECRET,
         deps.powDifficultyBits,
         deps.powTtlSeconds,
+        deps.nowMs,
       );
       return {
         status: 200,

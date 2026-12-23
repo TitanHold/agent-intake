@@ -99,6 +99,7 @@ async function readBoundedJson(
   if (cl !== null) {
     const parsedLen = Number.parseInt(cl, 10);
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      await request.body?.cancel().catch(() => {});
       return {
         ok: false,
         status: 413,
@@ -108,15 +109,43 @@ async function readBoundedJson(
     }
   }
 
-  const rawText = await request.text();
-  const actualBytes = new TextEncoder().encode(rawText).byteLength;
-  if (actualBytes > maxBytes) {
-    return {
-      ok: false,
-      status: 413,
-      error: "payload_too_large",
-      message: `Request body exceeds maximum allowed size of ${maxBytes} bytes.`,
-    };
+  let rawText = "";
+  let actualBytes = 0;
+
+  if (request.body) {
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        actualBytes += value.byteLength;
+        if (actualBytes > maxBytes) {
+          await reader.cancel();
+          return {
+            ok: false,
+            status: 413,
+            error: "payload_too_large",
+            message: `Request body exceeds maximum allowed size of ${maxBytes} bytes.`,
+          };
+        }
+        rawText += decoder.decode(value, { stream: true });
+      }
+      rawText += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    rawText = await request.text();
+    actualBytes = new TextEncoder().encode(rawText).byteLength;
+    if (actualBytes > maxBytes) {
+      return {
+        ok: false,
+        status: 413,
+        error: "payload_too_large",
+        message: `Request body exceeds maximum allowed size of ${maxBytes} bytes.`,
+      };
+    }
   }
 
   try {
@@ -407,6 +436,7 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
             processReportSubmission(payload, env, request, "mcp", parsed.byteLength, runtime),
           powDifficultyBits: powBits,
           powTtlSeconds: powTtl,
+          nowMs,
         });
 
         if (mcpOutcome.body === null) {

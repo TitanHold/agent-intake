@@ -71,6 +71,57 @@ function buildGitHubApiUrl(org: string, repo: string, commitSha: string, encoded
   return `https://api.github.com/repos/${encodeURIComponent(org)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(commitSha)}`;
 }
 
+async function cancelBody(resp: Response): Promise<void> {
+  try {
+    await resp.body?.cancel();
+  } catch {
+    // Ignore body cancellation errors on already-closed streams.
+  }
+}
+
+async function readResponseTextBounded(
+  resp: Response,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false }> {
+  const contentLenHeader = resp.headers.get("content-length");
+  if (contentLenHeader) {
+    const parsedLen = Number.parseInt(contentLenHeader, 10);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      await cancelBody(resp);
+      return { ok: false };
+    }
+  }
+
+  if (!resp.body) {
+    const text = await resp.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      return { ok: false };
+    }
+    return { ok: true, text };
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return { ok: false };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return { ok: true, text };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /**
  * Verifies that commit_sha + file_path exist in TitanHold/<repo> on GitHub and
  * that every submitted code_excerpt matches the live file at that exact 64-char SHA-256 commit.
@@ -111,6 +162,7 @@ export async function verifyGrounding(
       const apiUrl = buildGitHubApiUrl(options.org, report.repo, report.commit_sha, encodedPath);
 
       let resp: Response;
+      let usedApiForItem = useApiPrimary;
       try {
         if (useApiPrimary) {
           resp = await doFetch(apiUrl, {
@@ -123,7 +175,9 @@ export async function verifyGrounding(
             },
           });
           if (resp.status === 403 || resp.status === 429) {
+            await cancelBody(resp);
             sourceUsed = "raw-github-fallback";
+            usedApiForItem = false;
             resp = await doFetch(rawUrl, {
               method: "GET",
               headers: { "User-Agent": userAgent },
@@ -153,6 +207,7 @@ export async function verifyGrounding(
       }
 
       if (resp.status === 404 || resp.status === 422) {
+        await cancelBody(resp);
         return {
           ok: false,
           status: "verified",
@@ -164,6 +219,7 @@ export async function verifyGrounding(
       }
 
       if (resp.status === 403 || resp.status === 429) {
+        await cancelBody(resp);
         return {
           ok: true,
           status: "unverified_rate_limited",
@@ -172,6 +228,7 @@ export async function verifyGrounding(
       }
 
       if (!resp.ok) {
+        await cancelBody(resp);
         if (options.mode === "best_effort") {
           return {
             ok: true,
@@ -188,19 +245,26 @@ export async function verifyGrounding(
         };
       }
 
-      const contentLenHeader = resp.headers.get("content-length");
-      if (contentLenHeader && Number.parseInt(contentLenHeader, 10) > MAX_REMOTE_FILE_BYTES) {
-        return {
-          ok: false,
-          status: "verified",
-          errorCode: "evidence_file_too_large",
-          errorMessage: `Evidence file ${item.file_path} exceeds ${MAX_REMOTE_FILE_BYTES} bytes grounding limit.`,
-          notes: `File exceeded ${MAX_REMOTE_FILE_BYTES} bytes.`,
-        };
+      if (usedApiForItem) {
+        // GitHub Contents API with Accept: application/vnd.github.raw+json returns
+        // application/vnd.github.raw+json for regular files, but application/json for
+        // directories and non-file objects (e.g. submodules). Reject non-file responses.
+        const mediaType = (resp.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        if (mediaType === "application/json") {
+          await cancelBody(resp);
+          return {
+            ok: false,
+            status: "verified",
+            errorCode: "commit_or_file_not_found",
+            errorMessage:
+              `Evidence path ${item.file_path} in ${options.org}/${report.repo} at commit ${report.commit_sha} is not a regular file.`,
+            notes: `Non-file path rejected: ${item.file_path}@${report.commit_sha}`,
+          };
+        }
       }
 
-      content = await resp.text();
-      if (content.length > MAX_REMOTE_FILE_BYTES) {
+      const bounded = await readResponseTextBounded(resp, MAX_REMOTE_FILE_BYTES);
+      if (!bounded.ok) {
         return {
           ok: false,
           status: "verified",
@@ -209,6 +273,7 @@ export async function verifyGrounding(
           notes: `File exceeded ${MAX_REMOTE_FILE_BYTES} bytes.`,
         };
       }
+      content = bounded.text;
 
       fileCache.set(item.file_path, content);
     }

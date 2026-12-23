@@ -85,14 +85,15 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Removes ASCII control chars (except \n, \r, \t) and normalizes CRLF -> LF
- * so untrusted text cannot smuggle terminal escapes or null bytes.
+ * Removes ASCII C0 control chars (except \n, \r, \t), C1 control chars (including 8-bit CSI U+009B),
+ * and Unicode Bidirectional override characters, and normalizes CRLF -> LF
+ * so untrusted text cannot smuggle terminal escapes, BiDi spoofing, or null bytes.
  */
 export function sanitizeText(raw: string): string {
   return raw
     .replace(/\r\n?/g, "\n")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");
 }
 
 function checkUnknownKeys(
@@ -145,16 +146,18 @@ export function validateReportSubmission(input: unknown): ValidationResult {
     errors.push("pow must be an object with challenge_token and nonce.");
   } else {
     checkUnknownKeys(input.pow, POW_KEYS, "pow.", errors);
-    const ct = input.pow.challenge_token;
-    const nonce = input.pow.nonce;
-    if (typeof ct !== "string" || ct.length < 20 || ct.length > 512) {
+    const rawCt = input.pow.challenge_token;
+    const rawNonce = input.pow.nonce;
+    const ct = typeof rawCt === "string" ? rawCt.trim() : "";
+    const nonce = typeof rawNonce === "string" ? rawNonce.trim() : "";
+    if (typeof rawCt !== "string" || ct.length < 20 || ct.length > 512) {
       errors.push("pow.challenge_token must be a string (20-512 chars).");
     }
-    if (typeof nonce !== "string" || nonce.length < 1 || nonce.length > 128) {
+    if (typeof rawNonce !== "string" || nonce.length < 1 || nonce.length > 128) {
       errors.push("pow.nonce must be a string (1-128 chars).");
     }
-    if (typeof ct === "string" && typeof nonce === "string") {
-      pow = { challenge_token: ct.trim(), nonce: nonce.trim() };
+    if (ct.length >= 20 && nonce.length >= 1) {
+      pow = { challenge_token: ct, nonce };
     }
   }
 

@@ -42,7 +42,7 @@ export async function computeFingerprint(report: ReportSubmission): Promise<stri
 }
 
 /**
- * Records a solved PoW challenge ID as consumed to block replay attacks.
+ * Atomically records a solved PoW challenge ID as consumed to block replay attacks.
  * Lazily cleans up expired nonces to keep D1 storage tiny.
  */
 export async function consumeNonce(
@@ -53,24 +53,12 @@ export async function consumeNonce(
 ): Promise<boolean> {
   await db.prepare("DELETE FROM used_nonces WHERE expires_at < ?").bind(nowSec).run();
 
-  const existing = await db
-    .prepare("SELECT challenge_id FROM used_nonces WHERE challenge_id = ?")
-    .bind(challengeId)
-    .first<{ challenge_id: string }>();
+  const inserted = await db
+    .prepare("INSERT OR IGNORE INTO used_nonces (challenge_id, expires_at) VALUES (?, ?)")
+    .bind(challengeId, expiresAt)
+    .run();
 
-  if (existing) {
-    return false;
-  }
-
-  try {
-    await db
-      .prepare("INSERT INTO used_nonces (challenge_id, expires_at) VALUES (?, ?)")
-      .bind(challengeId, expiresAt)
-      .run();
-    return true;
-  } catch {
-    return false;
-  }
+  return (inserted.meta?.changes ?? 0) > 0;
 }
 
 export interface StoreReportInput {
@@ -91,6 +79,109 @@ export interface StoreReportOutcome {
   grounding_status: GroundingStatus;
 }
 
+interface ExistingReportRow {
+  id: string;
+  channel: ReportChannel;
+  status: ReportStatus;
+  grounding_status: GroundingStatus;
+  corroborations: number;
+  security_reasons_json: string;
+}
+
+function mergeSecurityReasons(existingJson: string | null | undefined, incoming: string[]): string[] {
+  const merged = new Set<string>();
+  if (existingJson) {
+    try {
+      const parsed = JSON.parse(existingJson);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string" && item.length > 0) {
+            merged.add(item);
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupted JSON in legacy rows; preserve incoming reasons.
+    }
+  }
+  for (const reason of incoming) {
+    if (reason.length > 0) {
+      merged.add(reason);
+    }
+  }
+  return Array.from(merged);
+}
+
+async function corroborateExistingReport(
+  db: D1Database,
+  existing: ExistingReportRow,
+  input: StoreReportInput,
+  nowIso: string,
+): Promise<StoreReportOutcome> {
+  const { report, observedClient, channel, securityReasons } = input;
+  const meta = report.agent_metadata;
+  const mergedReasons = mergeSecurityReasons(existing.security_reasons_json, securityReasons);
+
+  const updated = await db
+    .prepare(
+      `UPDATE reports
+       SET corroborations = corroborations + 1,
+           channel = CASE WHEN channel = 'private_security' OR ? = 'private_security' THEN 'private_security' ELSE 'triage_public' END,
+           security_reasons_json = ?,
+           updated_at = ?
+       WHERE id = ?
+       RETURNING id, channel, status, grounding_status, corroborations`,
+    )
+    .bind(channel, JSON.stringify(mergedReasons), nowIso, existing.id)
+    .first<{
+      id: string;
+      channel: ReportChannel;
+      status: ReportStatus;
+      grounding_status: GroundingStatus;
+      corroborations: number;
+    }>();
+
+  const nextChannel: ReportChannel =
+    updated?.channel ??
+    (existing.channel === "private_security" || channel === "private_security"
+      ? "private_security"
+      : "triage_public");
+  const nextCorroborations = Number(updated?.corroborations ?? existing.corroborations + 1);
+
+  await db
+    .prepare(
+      `INSERT INTO corroborations (
+        report_id, commit_sha, agent_name, agent_model, agent_model_provider,
+        execution_environment, autonomy_level, discovery_method,
+        agent_metadata_json, observed_client_json, summary_note, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      existing.id,
+      report.commit_sha,
+      meta.agent_name,
+      meta.model,
+      meta.model_provider ?? null,
+      meta.execution_environment,
+      meta.autonomy_level,
+      meta.discovery_method ?? null,
+      JSON.stringify(meta),
+      JSON.stringify(observedClient),
+      report.title.slice(0, 160),
+      nowIso,
+    )
+    .run();
+
+  return {
+    id: existing.id,
+    deduplicated: true,
+    corroborations: nextCorroborations,
+    channel: nextChannel,
+    status: updated?.status ?? existing.status,
+    grounding_status: updated?.grounding_status ?? existing.grounding_status,
+  };
+}
+
 export async function storeOrCorroborateReport(
   db: D1Database,
   input: StoreReportInput,
@@ -104,67 +195,19 @@ export async function storeOrCorroborateReport(
 
   const existing = await db
     .prepare(
-      "SELECT id, channel, status, grounding_status, corroborations FROM reports WHERE fingerprint = ?",
+      "SELECT id, channel, status, grounding_status, corroborations, security_reasons_json FROM reports WHERE fingerprint = ?",
     )
     .bind(fingerprint)
-    .first<{
-      id: string;
-      channel: ReportChannel;
-      status: ReportStatus;
-      grounding_status: GroundingStatus;
-      corroborations: number;
-    }>();
+    .first<ExistingReportRow>();
 
   if (existing) {
-    const nextChannel: ReportChannel =
-      existing.channel === "private_security" || channel === "private_security"
-        ? "private_security"
-        : "triage_public";
-    const nextCorroborations = existing.corroborations + 1;
-
-    await db
-      .prepare("UPDATE reports SET corroborations = ?, channel = ?, updated_at = ? WHERE id = ?")
-      .bind(nextCorroborations, nextChannel, nowIso, existing.id)
-      .run();
-
-    await db
-      .prepare(
-        `INSERT INTO corroborations (
-          report_id, commit_sha, agent_name, agent_model, agent_model_provider,
-          execution_environment, autonomy_level, discovery_method,
-          agent_metadata_json, observed_client_json, summary_note, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        existing.id,
-        report.commit_sha,
-        meta.agent_name,
-        meta.model,
-        meta.model_provider ?? null,
-        meta.execution_environment,
-        meta.autonomy_level,
-        meta.discovery_method ?? null,
-        JSON.stringify(meta),
-        JSON.stringify(observedClient),
-        report.title.slice(0, 160),
-        nowIso,
-      )
-      .run();
-
-    return {
-      id: existing.id,
-      deduplicated: true,
-      corroborations: nextCorroborations,
-      channel: nextChannel,
-      status: existing.status,
-      grounding_status: existing.grounding_status,
-    };
+    return corroborateExistingReport(db, existing, input, nowIso);
   }
 
   const id = generateReportId();
-  await db
+  const insertResult = await db
     .prepare(
-      `INSERT INTO reports (
+      `INSERT OR IGNORE INTO reports (
         id, fingerprint, repo, commit_sha, kind, channel, severity,
         title, summary, primary_file, primary_line_start, primary_line_end,
         evidence_json, reproducer, unified_diff,
@@ -206,6 +249,18 @@ export async function storeOrCorroborateReport(
       nowIso,
     )
     .run();
+
+  if ((insertResult.meta?.changes ?? 0) === 0) {
+    const raced = await db
+      .prepare(
+        "SELECT id, channel, status, grounding_status, corroborations, security_reasons_json FROM reports WHERE fingerprint = ?",
+      )
+      .bind(fingerprint)
+      .first<ExistingReportRow>();
+    if (raced) {
+      return corroborateExistingReport(db, raced, input, nowIso);
+    }
+  }
 
   return {
     id,
