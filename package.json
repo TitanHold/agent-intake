@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Zero-cost Cloudflare Worker + Stateless Streamable HTTP MCP intake for autonomous AI/agent bug and improvement reports across TitanHold open-source repositories.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "allowScripts": [
     "workerd",
     "esbuild"
