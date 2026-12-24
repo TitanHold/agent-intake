@@ -10,8 +10,8 @@
     "esbuild"
   ],
   "devDependencies": {
-    "cf": "^1.1.0",
-    "wrangler": "^4.173.1"
+    "cf": "^1.2.0",
+    "wrangler": "^4.176.2"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
