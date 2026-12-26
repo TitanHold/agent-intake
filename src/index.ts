@@ -8,7 +8,10 @@ import {
   consumeNonce,
   getAdminReportingStats,
   getPublicReportStatus,
+  isNonceUsed,
   listAdminReports,
+  refundNonce,
+  reserveIntakeWriteQuota,
   storeOrCorroborateReport,
   updateAdminReportStatus,
 } from "./storage.ts";
@@ -57,18 +60,21 @@ function extractObservedTelemetry(
   };
 }
 
-function baseHeaders(extra?: Record<string, string>): Headers {
-  const h = new Headers({
+function baseHeaders(extra?: Record<string, string>, includePublicCors = true): Headers {
+  const init: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "X-Robots-Tag": "noindex, nofollow",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, MCP-Protocol-Version",
-  });
+  };
+  if (includePublicCors) {
+    init["Access-Control-Allow-Origin"] = "*";
+    init["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
+    init["Access-Control-Allow-Headers"] = "Content-Type, Accept, MCP-Protocol-Version";
+  }
+  const h = new Headers(init);
   if (extra) {
     for (const [k, v] of Object.entries(extra)) {
       h.set(k, v);
@@ -81,11 +87,20 @@ function jsonResponse(
   body: unknown,
   status = 200,
   extraHeaders?: Record<string, string>,
+  includePublicCors = true,
 ): Response {
   return new Response(JSON.stringify(body, null, 2), {
     status,
-    headers: baseHeaders(extraHeaders),
+    headers: baseHeaders(extraHeaders, includePublicCors),
   });
+}
+
+function adminJsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return jsonResponse(body, status, extraHeaders, false);
 }
 
 async function readBoundedJson(
@@ -217,7 +232,19 @@ export async function processReportSubmission(
     };
   }
 
-  // 3. Single-use nonce consumption in D1 (prevents replay of solved challenges)
+  // 3a. Read-only replay pre-check (zero D1 writes and zero GitHub fetches on simple replays)
+  if (await isNonceUsed(env.DB, powCheck.challengeId)) {
+    return {
+      httpStatus: 409,
+      body: {
+        error: "challenge_replayed",
+        message: "This PoW challenge token has already been used. Request a fresh challenge.",
+      },
+    };
+  }
+
+  // 3b. Single-use atomic nonce consumption BEFORE quota reservation and GitHub grounding
+  //     (blocks concurrent replay quota-drain and GitHub fetch amplification races)
   const consumed = await consumeNonce(
     env.DB,
     powCheck.challengeId,
@@ -234,6 +261,19 @@ export async function processReportSubmission(
     };
   }
 
+  // 3c. Daily D1 write quota circuit breaker (Free-tier protection)
+  const utcDay = new Date(nowMs).toISOString().slice(0, 10);
+  const quotaOk = await reserveIntakeWriteQuota(env.DB, utcDay, 6, new Date(nowMs).toISOString());
+  if (!quotaOk) {
+    return {
+      httpStatus: 503,
+      body: {
+        error: "intake_daily_cap_reached",
+        message: "Daily automated intake cap reached. Please retry tomorrow.",
+      },
+    };
+  }
+
   // 4. Deterministic GitHub grounding check (verifies 64-char SHA-256 commit + file + code_excerpt)
   const groundingMode = env.GROUNDING_MODE ?? "strict";
   const grounding = await verifyGrounding(report, {
@@ -243,9 +283,13 @@ export async function processReportSubmission(
     fetcher: runtime?.fetcher,
   });
   if (!grounding.ok) {
-    const status = grounding.errorCode === "grounding_upstream_error" ? 503 : 422;
+    const isUpstream = grounding.errorCode === "grounding_upstream_error";
+    if (isUpstream) {
+      // Refund the nonce only on transient upstream 503 outages so callers can retry without re-solving PoW.
+      await refundNonce(env.DB, powCheck.challengeId).catch(() => {});
+    }
     return {
-      httpStatus: status,
+      httpStatus: isUpstream ? 503 : 422,
       body: {
         error: grounding.errorCode ?? "grounding_failed",
         message: grounding.errorMessage ?? "Grounding verification failed.",
@@ -305,6 +349,14 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
       const url = new URL(request.url);
       const path = url.pathname;
       const method = request.method.toUpperCase();
+
+      const isAdminRoute = path.startsWith("/v1/admin/");
+      if (isAdminRoute && (method === "OPTIONS" || request.headers.has("origin"))) {
+        return adminJsonResponse(
+          { error: "cors_forbidden", message: "Cross-origin browser requests are not allowed on admin endpoints." },
+          403,
+        );
+      }
 
       if (method === "OPTIONS") {
         return new Response(null, { status: 204, headers: baseHeaders() });
@@ -390,7 +442,8 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
           parsed.byteLength,
           runtime,
         );
-        return jsonResponse(outcome.body, outcome.httpStatus);
+        const extraHdrs = outcome.httpStatus === 503 ? { "Retry-After": "60" } : undefined;
+        return jsonResponse(outcome.body, outcome.httpStatus, extraHdrs);
       }
 
       if (method === "GET" && path.startsWith("/v1/reports/")) {
@@ -445,18 +498,18 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
         return jsonResponse(mcpOutcome.body, mcpOutcome.status);
       }
 
-      // Authenticated private triage endpoints for maintainers
+      // Authenticated private triage endpoints for maintainers (no CORS headers)
       if (path === "/v1/admin/stats" && method === "GET") {
         if (!checkAdminAuth(request, env)) {
-          return jsonResponse({ error: "unauthorized" }, 401);
+          return adminJsonResponse({ error: "unauthorized" }, 401);
         }
         const stats = await getAdminReportingStats(env.DB);
-        return jsonResponse(stats);
+        return adminJsonResponse(stats);
       }
 
       if (path === "/v1/admin/reports" && method === "GET") {
         if (!checkAdminAuth(request, env)) {
-          return jsonResponse({ error: "unauthorized" }, 401);
+          return adminJsonResponse({ error: "unauthorized" }, 401);
         }
         const reports = await listAdminReports(env.DB, {
           channel: url.searchParams.get("channel") ?? undefined,
@@ -467,17 +520,17 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
           autonomy_level: url.searchParams.get("autonomy_level") ?? undefined,
           limit: parseIntEnv(url.searchParams.get("limit") ?? undefined, 25),
         });
-        return jsonResponse({ count: reports.length, reports });
+        return adminJsonResponse({ count: reports.length, reports });
       }
 
       if (path.startsWith("/v1/admin/reports/") && method === "PATCH") {
         if (!checkAdminAuth(request, env)) {
-          return jsonResponse({ error: "unauthorized" }, 401);
+          return adminJsonResponse({ error: "unauthorized" }, 401);
         }
         const id = path.slice("/v1/admin/reports/".length).trim();
         const parsed = await readBoundedJson(request, 2048);
         if (!parsed.ok) {
-          return jsonResponse({ error: parsed.error, message: parsed.message }, parsed.status);
+          return adminJsonResponse({ error: parsed.error, message: parsed.message }, parsed.status);
         }
         const nextStatus =
           typeof parsed.data === "object" &&
@@ -492,12 +545,12 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
           new Date(nowMs).toISOString(),
         );
         if (!updated) {
-          return jsonResponse(
+          return adminJsonResponse(
             { error: "update_failed", message: "Unknown report ID or invalid status." },
             400,
           );
         }
-        return jsonResponse({ ok: true, id, status: nextStatus });
+        return adminJsonResponse({ ok: true, id, status: nextStatus });
       }
 
       return jsonResponse({ error: "not_found", message: `Unknown route: ${method} ${path}` }, 404);

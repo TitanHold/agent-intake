@@ -25,6 +25,9 @@ const MCP_SERVER_INFO = {
   version: "0.1.0",
 };
 
+const SUPPORTED_MCP_VERSIONS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
+const DEFAULT_MCP_VERSION = "2025-03-26";
+
 const MCP_TOOLS = [
   {
     name: "list_titanhold_repos",
@@ -133,11 +136,14 @@ export async function handleMcpJsonRpc(
 
   if (req.method === "initialize") {
     const requestedVersion =
-      typeof req.params?.protocolVersion === "string" ? req.params.protocolVersion : "2025-03-26";
+      typeof req.params?.protocolVersion === "string" ? req.params.protocolVersion : "";
+    const negotiatedVersion = SUPPORTED_MCP_VERSIONS.has(requestedVersion)
+      ? requestedVersion
+      : DEFAULT_MCP_VERSION;
     return {
       status: 200,
       body: rpcResult(id, {
-        protocolVersion: requestedVersion,
+        protocolVersion: negotiatedVersion,
         capabilities: {
           tools: { listChanged: false },
         },

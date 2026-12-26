@@ -33,23 +33,52 @@ class SqliteD1Statement implements D1PreparedStatement {
     return { results: rows, success: true };
   }
 
-  async run(): Promise<{ success: boolean; meta?: { changes?: number } }> {
+  async run<T = Record<string, unknown>>(): Promise<{
+    success: boolean;
+    results?: T[];
+    meta?: { changes?: number };
+  }> {
     const stmt = this.db.prepare(this.query);
+    if (/\bRETURNING\b/i.test(this.query)) {
+      const rows = stmt.all(...(this.params as never[])) as T[];
+      return {
+        success: true,
+        results: rows,
+        meta: { changes: rows.length },
+      };
+    }
     const info = stmt.run(...(this.params as never[]));
     return {
       success: true,
+      results: [] as T[],
       meta: { changes: Number(info.changes ?? 0) },
     };
   }
 }
 
-export function createInMemoryD1(migrationSqlPath: string): D1Database {
+export function createInMemoryD1(migrationSqlPaths: string | string[]): D1Database {
   const sqlite = new DatabaseSync(":memory:");
-  const sql = readFileSync(migrationSqlPath, "utf8");
-  sqlite.exec(sql);
+  const paths = Array.isArray(migrationSqlPaths) ? migrationSqlPaths : [migrationSqlPaths];
+  for (const p of paths) {
+    sqlite.exec(readFileSync(p, "utf8"));
+  }
   return {
     prepare(query: string): D1PreparedStatement {
       return new SqliteD1Statement(sqlite, query);
+    },
+    async batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]) {
+      sqlite.exec("BEGIN");
+      try {
+        const out = [];
+        for (const s of statements) {
+          out.push(await s.run<T>());
+        }
+        sqlite.exec("COMMIT");
+        return out;
+      } catch (err) {
+        sqlite.exec("ROLLBACK");
+        throw err;
+      }
     },
     async exec(query: string): Promise<unknown> {
       sqlite.exec(query);

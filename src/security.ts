@@ -30,7 +30,9 @@ export function classifyChannel(report: ReportSubmission): SecurityRoutingResult
     report.title,
     report.summary,
     report.reproducer ?? "",
+    report.unified_diff ?? "",
     ...report.evidence.map((e) => e.file_path),
+    ...report.evidence.map((e) => e.code_excerpt ?? ""),
   ].join("\n");
 
   for (const rule of SECURITY_PATTERNS) {

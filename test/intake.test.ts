@@ -13,6 +13,8 @@ import { createInMemoryD1 } from "./d1_sqlite_shim.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const MIGRATION_PATH = join(ROOT, "migrations", "0001_init.sql");
+const MIGRATION_0002_PATH = join(ROOT, "migrations", "0002_quota_ledger.sql");
+const MIGRATION_PATHS = [MIGRATION_PATH, MIGRATION_0002_PATH];
 
 const TEST_SHA256_COMMIT =
   "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0";
@@ -59,7 +61,7 @@ function makeMockFetcher(files: Record<string, { status: number; body: string }>
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
-    DB: createInMemoryD1(MIGRATION_PATH),
+    DB: createInMemoryD1(MIGRATION_PATHS),
     POW_SECRET: "test-secret-key-at-least-32-chars-long-0123456789",
     ADMIN_TOKEN: "test-admin-bearer-token-at-least-32-chars-0123456789",
     POW_DIFFICULTY_BITS: "10",
@@ -482,7 +484,7 @@ test("REST API captures self-reported disclosure + Cloudflare edge telemetry, de
   assert.equal(stats.by_model[0].agent_model, "qwen3-32b-q4_k_m");
 });
 
-test("Grounding rejects hallucinated excerpts and degrades cleanly on GitHub 429", async () => {
+test("Grounding rejects hallucinated excerpts, fails closed on 429 in strict mode (refunding PoW), and degrades in best_effort mode", async () => {
   const env = makeEnv();
   const expectedUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/header.rs`;
   const handler = createWorkerHandler({
@@ -518,22 +520,63 @@ test("Grounding rejects hallucinated excerpts and degrades cleanly on GitHub 429
   const badBody = (await badExcerpt.json()) as { error: string };
   assert.equal(badBody.error, "excerpt_mismatch");
 
-  const rateLimitedHandler = createWorkerHandler({
-    fetcher: makeMockFetcher({
-      [expectedUrl]: { status: 429, body: "rate limited" },
-    }),
+  // Strict mode MUST fail closed with 503 + Retry-After on GitHub 429 and refund the PoW nonce
+  let ghStatus = 429;
+  const flakyHandler = createWorkerHandler({
+    fetcher: (async () =>
+      ghStatus === 429
+        ? new Response("rate limited", { status: 429 })
+        : new Response(SAMPLE_RUST_FILE, { status: 200 })) as typeof fetch,
   });
   const ch2 = (await (
-    await rateLimitedHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), env)
+    await flakyHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), env)
   ).json()) as { challenge_token: string; difficulty_bits: number };
   const nonce2 = await solvePow(ch2.challenge_token, ch2.difficulty_bits);
-  const rlResp = await rateLimitedHandler.fetch(
+  const rlStrictResp = await flakyHandler.fetch(
     new Request("https://intake.titanhold.ca/v1/reports", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(makeValidPayload(ch2.challenge_token, nonce2)),
     }),
     env,
+  );
+  assert.equal(rlStrictResp.status, 503);
+  assert.equal(rlStrictResp.headers.get("Retry-After"), "60");
+  const rlStrictBody = (await rlStrictResp.json()) as { error: string };
+  assert.equal(rlStrictBody.error, "grounding_upstream_error");
+
+  // Retry with the exact same refunded PoW challenge succeeds once GitHub recovers
+  ghStatus = 200;
+  const retryResp = await flakyHandler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(ch2.challenge_token, nonce2)),
+    }),
+    env,
+  );
+  assert.equal(retryResp.status, 201);
+  const retryBody = (await retryResp.json()) as { grounding_status: string };
+  assert.equal(retryBody.grounding_status, "verified");
+
+  // best_effort mode still stages unverified_rate_limited on GitHub 429
+  const bestEffortEnv = makeEnv({ GROUNDING_MODE: "best_effort" });
+  const rateLimitedHandler = createWorkerHandler({
+    fetcher: makeMockFetcher({
+      [expectedUrl]: { status: 429, body: "rate limited" },
+    }),
+  });
+  const ch3 = (await (
+    await rateLimitedHandler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), bestEffortEnv)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonce3 = await solvePow(ch3.challenge_token, ch3.difficulty_bits);
+  const rlResp = await rateLimitedHandler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(makeValidPayload(ch3.challenge_token, nonce3)),
+    }),
+    bestEffortEnv,
   );
   assert.equal(rlResp.status, 201);
   const rlBody = (await rlResp.json()) as { grounding_status: string };
@@ -893,6 +936,9 @@ test("Hardening: C1/BiDi sanitization, whitespace nonce validation, atomic nonce
         },
       };
     },
+    async batch() {
+      throw new Error("D1 unavailable");
+    },
   };
   await assert.rejects(() => consumeNonce(brokenDb, "cid-test", 2_000_000_000), /D1 unavailable/);
 
@@ -934,9 +980,10 @@ test("Hardening: C1/BiDi sanitization, whitespace nonce validation, atomic nonce
   assert.equal(Math.max(bodyA.corroborations, bodyB.corroborations), 2);
 
   // 6. Explicitly force the INSERT OR IGNORE race path (stale null SELECT -> changes === 0 -> corroborate)
-  const raceDb = createInMemoryD1(MIGRATION_PATH);
+  const raceDb = createInMemoryD1(MIGRATION_PATHS);
   let hideNextFingerprintLookup = false;
   const racingDbProxy: D1Database = {
+    batch: raceDb.batch.bind(raceDb),
     prepare(query: string) {
       const stmt = raceDb.prepare(query);
       if (query.includes("FROM reports WHERE fingerprint = ?")) {
@@ -996,4 +1043,93 @@ test("Hardening: C1/BiDi sanitization, whitespace nonce validation, atomic nonce
   assert.equal(bodyR2.id, bodyR1.id);
   assert.equal(bodyR2.deduplicated, true);
   assert.equal(bodyR2.corroborations, 2);
+});
+
+test("Audit fixes: unified_diff quarantine, admin CORS denial, PoW canonical token, and MCP version negotiation", async () => {
+  const env = makeEnv();
+  const expectedUrl = `https://raw.githubusercontent.com/TitanHold/guap/${TEST_SHA256_COMMIT}/src/header.rs`;
+  const handler = createWorkerHandler({
+    fetcher: makeMockFetcher({
+      [expectedUrl]: { status: 200, body: SAMPLE_RUST_FILE },
+    }),
+  });
+
+  // 1. Security keyword inside unified_diff routes report to private_security
+  const chDiff = (await (
+    await handler.fetch(new Request("https://intake.titanhold.ca/v1/challenge"), env)
+  ).json()) as { challenge_token: string; difficulty_bits: number };
+  const nonceDiff = await solvePow(chDiff.challenge_token, chDiff.difficulty_bits);
+  const diffRes = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        makeValidPayload(chDiff.challenge_token, nonceDiff, {
+          title: "Parser cleanup",
+          summary: "Adjust bounds handling in header verification.",
+          unified_diff: "--- a/src/header.rs\n+++ b/src/header.rs\n@@ -1 +1 @@\n+// Fixes CVE-2026-12345\n",
+        }),
+      ),
+    }),
+    env,
+  );
+  assert.equal(diffRes.status, 201);
+  const diffBody = (await diffRes.json()) as { channel: string };
+  assert.equal(diffBody.channel, "private_security");
+
+  // 2. Admin routes reject OPTIONS and Origin header with 403 and emit zero ACAO headers
+  const adminPreflight = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/admin/reports", { method: "OPTIONS" }),
+    env,
+  );
+  assert.equal(adminPreflight.status, 403);
+  assert.equal(adminPreflight.headers.get("Access-Control-Allow-Origin"), null);
+
+  const adminOrigin = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/admin/stats", {
+      headers: { Origin: "https://evil.example", Authorization: `Bearer ${env.ADMIN_TOKEN}` },
+    }),
+    env,
+  );
+  assert.equal(adminOrigin.status, 403);
+  assert.equal(adminOrigin.headers.get("Access-Control-Allow-Origin"), null);
+
+  const adminOk = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/admin/stats", {
+      headers: { Authorization: `Bearer ${env.ADMIN_TOKEN}` },
+    }),
+    env,
+  );
+  assert.equal(adminOk.status, 200);
+  assert.equal(adminOk.headers.get("Access-Control-Allow-Origin"), null);
+
+  // Public CORS omits PATCH and Authorization
+  const pubRes = await handler.fetch(new Request("https://intake.titanhold.ca/health"), env);
+  assert.doesNotMatch(pubRes.headers.get("Access-Control-Allow-Methods") ?? "", /PATCH/);
+  assert.doesNotMatch(pubRes.headers.get("Access-Control-Allow-Headers") ?? "", /Authorization/);
+
+  // 3. Non-canonical PoW token rejected
+  const parts = chDiff.challenge_token.split(".");
+  const badBitsToken = `${parts[0]}.${parts[1]}.0${parts[2]}.${parts[3]}.${parts[4]}`;
+  const badPow = await verifyChallengeSolution(env.POW_SECRET, badBitsToken, nonceDiff);
+  assert.equal(badPow.ok, false);
+  assert.equal(badPow.errorCode, "invalid_challenge_token");
+
+  // 4. MCP initialize negotiates against supported version allowlist
+  const initRes = (await (
+    await handler.fetch(
+      new Request("https://intake.titanhold.ca/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          method: "initialize",
+          params: { protocolVersion: "9999-99-99-evil" },
+        }),
+      }),
+      env,
+    )
+  ).json()) as { result: { protocolVersion: string } };
+  assert.equal(initRes.result.protocolVersion, "2025-03-26");
 });
