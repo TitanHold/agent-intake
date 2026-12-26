@@ -7,10 +7,18 @@ import { bindings, defineConfig } from "cf/config";
 export default defineConfig({
   worker: {
     name: "titanhold-agent-intake",
-    compatibilityDate: "2026-12-01",
+    compatibilityDate: "2026-12-19",
     entrypoint: "src/index.ts",
     workersDev: false,
     previewUrls: false,
+    observability: {
+      enabled: true,
+      headSamplingRate: 1,
+      traces: {
+        enabled: true,
+        headSamplingRate: 0.05,
+      },
+    },
     domains: ["intake.titanhold.ca"],
     env: {
       POW_DIFFICULTY_BITS: bindings.text("20"),

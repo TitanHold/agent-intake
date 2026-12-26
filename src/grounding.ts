@@ -220,10 +220,19 @@ export async function verifyGrounding(
 
       if (resp.status === 403 || resp.status === 429) {
         await cancelBody(resp);
+        if (options.mode === "best_effort") {
+          return {
+            ok: true,
+            status: "unverified_rate_limited",
+            notes: `GitHub rate limit (HTTP ${resp.status}) encountered; accepted in best_effort mode.`,
+          };
+        }
         return {
-          ok: true,
+          ok: false,
           status: "unverified_rate_limited",
-          notes: `GitHub rate limit (HTTP ${resp.status}) encountered; staged for deferred verification.`,
+          errorCode: "grounding_upstream_error",
+          errorMessage: `GitHub grounding temporarily rate-limited (HTTP ${resp.status}); please retry.`,
+          notes: `Rate limited HTTP ${resp.status} in strict mode.`,
         };
       }
 

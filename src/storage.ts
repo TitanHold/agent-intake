@@ -41,9 +41,44 @@ export async function computeFingerprint(report: ReportSubmission): Promise<stri
   return sha256Hex(raw);
 }
 
+export const MAX_DAILY_SUBMISSIONS = 500;
+export const MAX_DAILY_D1_WRITES = 5000;
+
+export async function isNonceUsed(db: D1Database, challengeId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS used FROM used_nonces WHERE challenge_id = ? LIMIT 1")
+    .bind(challengeId)
+    .first<{ used: number }>();
+  return row !== null;
+}
+
+export async function reserveIntakeWriteQuota(
+  db: D1Database,
+  utcDay: string,
+  estimatedWrites: number,
+  nowIso: string,
+): Promise<boolean> {
+  const safeWrites = Math.max(1, Math.trunc(estimatedWrites));
+  const res = await db
+    .prepare(
+      `INSERT INTO intake_quota_ledger (utc_day, submissions, d1_writes, updated_at)
+       VALUES (?, 1, ?, ?)
+       ON CONFLICT(utc_day) DO UPDATE SET
+         submissions = intake_quota_ledger.submissions + 1,
+         d1_writes = intake_quota_ledger.d1_writes + excluded.d1_writes,
+         updated_at = excluded.updated_at
+       WHERE intake_quota_ledger.submissions + 1 <= ?
+         AND intake_quota_ledger.d1_writes + excluded.d1_writes <= ?`,
+    )
+    .bind(utcDay, safeWrites, nowIso, MAX_DAILY_SUBMISSIONS, MAX_DAILY_D1_WRITES)
+    .run();
+  return (res.meta?.changes ?? 0) === 1;
+}
+
 /**
  * Atomically records a solved PoW challenge ID as consumed to block replay attacks.
- * Lazily cleans up expired nonces to keep D1 storage tiny.
+ * Inserts first so replays incur zero extra DELETE writes; cleans up expired nonces
+ * opportunistically only after accepting a fresh nonce.
  */
 export async function consumeNonce(
   db: D1Database,
@@ -51,14 +86,25 @@ export async function consumeNonce(
   expiresAt: number,
   nowSec = Math.floor(Date.now() / 1000),
 ): Promise<boolean> {
-  await db.prepare("DELETE FROM used_nonces WHERE expires_at < ?").bind(nowSec).run();
-
   const inserted = await db
     .prepare("INSERT OR IGNORE INTO used_nonces (challenge_id, expires_at) VALUES (?, ?)")
     .bind(challengeId, expiresAt)
     .run();
 
-  return (inserted.meta?.changes ?? 0) > 0;
+  if ((inserted.meta?.changes ?? 0) !== 1) {
+    return false;
+  }
+
+  await db.prepare("DELETE FROM used_nonces WHERE expires_at < ?").bind(nowSec).run();
+  return true;
+}
+
+/**
+ * Refunds a freshly consumed PoW challenge ID after a transient upstream grounding
+ * outage (HTTP 503) so legitimate callers can retry without re-solving PoW.
+ */
+export async function refundNonce(db: D1Database, challengeId: string): Promise<void> {
+  await db.prepare("DELETE FROM used_nonces WHERE challenge_id = ?").bind(challengeId).run();
 }
 
 export interface StoreReportInput {
@@ -122,55 +168,55 @@ async function corroborateExistingReport(
   const meta = report.agent_metadata;
   const mergedReasons = mergeSecurityReasons(existing.security_reasons_json, securityReasons);
 
-  const updated = await db
-    .prepare(
-      `UPDATE reports
-       SET corroborations = corroborations + 1,
-           channel = CASE WHEN channel = 'private_security' OR ? = 'private_security' THEN 'private_security' ELSE 'triage_public' END,
-           security_reasons_json = ?,
-           updated_at = ?
-       WHERE id = ?
-       RETURNING id, channel, status, grounding_status, corroborations`,
-    )
-    .bind(channel, JSON.stringify(mergedReasons), nowIso, existing.id)
-    .first<{
-      id: string;
-      channel: ReportChannel;
-      status: ReportStatus;
-      grounding_status: GroundingStatus;
-      corroborations: number;
-    }>();
+  const [updateRes] = await db.batch<{
+    id: string;
+    channel: ReportChannel;
+    status: ReportStatus;
+    grounding_status: GroundingStatus;
+    corroborations: number;
+  }>([
+    db
+      .prepare(
+        `UPDATE reports
+         SET corroborations = corroborations + 1,
+             channel = CASE WHEN channel = 'private_security' OR ? = 'private_security' THEN 'private_security' ELSE 'triage_public' END,
+             security_reasons_json = ?,
+             updated_at = ?
+         WHERE id = ?
+         RETURNING id, channel, status, grounding_status, corroborations`,
+      )
+      .bind(channel, JSON.stringify(mergedReasons), nowIso, existing.id),
+    db
+      .prepare(
+        `INSERT INTO corroborations (
+          report_id, commit_sha, agent_name, agent_model, agent_model_provider,
+          execution_environment, autonomy_level, discovery_method,
+          agent_metadata_json, observed_client_json, summary_note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        existing.id,
+        report.commit_sha,
+        meta.agent_name,
+        meta.model,
+        meta.model_provider ?? null,
+        meta.execution_environment,
+        meta.autonomy_level,
+        meta.discovery_method ?? null,
+        JSON.stringify(meta),
+        JSON.stringify(observedClient),
+        report.title.slice(0, 160),
+        nowIso,
+      ),
+  ]);
 
+  const updated = updateRes?.results?.[0];
   const nextChannel: ReportChannel =
     updated?.channel ??
     (existing.channel === "private_security" || channel === "private_security"
       ? "private_security"
       : "triage_public");
   const nextCorroborations = Number(updated?.corroborations ?? existing.corroborations + 1);
-
-  await db
-    .prepare(
-      `INSERT INTO corroborations (
-        report_id, commit_sha, agent_name, agent_model, agent_model_provider,
-        execution_environment, autonomy_level, discovery_method,
-        agent_metadata_json, observed_client_json, summary_note, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      existing.id,
-      report.commit_sha,
-      meta.agent_name,
-      meta.model,
-      meta.model_provider ?? null,
-      meta.execution_environment,
-      meta.autonomy_level,
-      meta.discovery_method ?? null,
-      JSON.stringify(meta),
-      JSON.stringify(observedClient),
-      report.title.slice(0, 160),
-      nowIso,
-    )
-    .run();
 
   return {
     id: existing.id,
