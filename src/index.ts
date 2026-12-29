@@ -89,8 +89,10 @@ function jsonResponse(
   status = 200,
   extraHeaders?: Record<string, string>,
   includePublicCors = true,
+  headOnly = false,
 ): Response {
-  return new Response(JSON.stringify(body, null, 2), {
+  const payload = headOnly ? null : JSON.stringify(body, null, 2);
+  return new Response(payload, {
     status,
     headers: baseHeaders(extraHeaders, includePublicCors),
   });
@@ -375,8 +377,11 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
       const powTtl = parseIntEnv(env.POW_TTL_SECONDS, DEFAULT_POW_TTL);
       const nowMs = runtime?.nowMs ? runtime.nowMs() : Date.now();
 
+      const isReadMethod = method === "GET" || method === "HEAD";
+      const isHead = method === "HEAD";
+
       // Service descriptor
-      if (method === "GET" && (path === "/" || path === "/v1")) {
+      if (isReadMethod && (path === "/" || path === "/v1")) {
         return jsonResponse(
           {
             service: "TitanHold Autonomous Agent Intake",
@@ -402,14 +407,16 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
           },
           200,
           { "Cache-Control": "public, max-age=300" },
+          true,
+          isHead,
         );
       }
 
-      if (method === "GET" && path === "/health") {
-        return jsonResponse({ ok: true, mode: "stateless-free-tier" });
+      if (isReadMethod && path === "/health") {
+        return jsonResponse({ ok: true, mode: "stateless-free-tier" }, 200, undefined, true, isHead);
       }
 
-      if (method === "GET" && path === "/v1/repos") {
+      if (isReadMethod && path === "/v1/repos") {
         return jsonResponse(
           {
             org: env.GITHUB_ORG ?? "TitanHold",
@@ -418,14 +425,25 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
           },
           200,
           { "Cache-Control": "public, max-age=300" },
+          true,
+          isHead,
         );
       }
 
-      if (method === "GET" && path === "/v1/schema") {
-        return jsonResponse(REPORT_SCHEMA_V1, 200, { "Cache-Control": "public, max-age=300" });
+      if (isReadMethod && path === "/v1/schema") {
+        return jsonResponse(REPORT_SCHEMA_V1, 200, { "Cache-Control": "public, max-age=300" }, true, isHead);
       }
 
-      if (method === "GET" && path === "/v1/challenge") {
+      if (path === "/v1/challenge") {
+        if (method !== "GET") {
+          return jsonResponse(
+            { error: "method_not_allowed", message: "Use GET /v1/challenge to request a PoW challenge." },
+            405,
+            { Allow: "GET, OPTIONS" },
+            true,
+            isHead,
+          );
+        }
         const challenge = await issueChallenge(env.POW_SECRET, powBits, powTtl, nowMs);
         return jsonResponse(challenge);
       }
@@ -447,13 +465,13 @@ export function createWorkerHandler(runtime?: WorkerRuntimeOptions) {
         return jsonResponse(outcome.body, outcome.httpStatus, extraHdrs);
       }
 
-      if (method === "GET" && path.startsWith("/v1/reports/")) {
+      if (isReadMethod && path.startsWith("/v1/reports/")) {
         const id = path.slice("/v1/reports/".length).trim();
         const record = await getPublicReportStatus(env.DB, id);
         if (!record) {
-          return jsonResponse({ error: "not_found", message: "Report ID not found." }, 404);
+          return jsonResponse({ error: "not_found", message: "Report ID not found." }, 404, undefined, true, isHead);
         }
-        return jsonResponse(record);
+        return jsonResponse(record, 200, undefined, true, isHead);
       }
 
       // Stateless Streamable HTTP MCP Endpoint

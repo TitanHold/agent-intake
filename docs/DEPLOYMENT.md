@@ -59,7 +59,7 @@ Merge `integrations/cloudflare-edge-hardening/titanhold-waf-snippet.json` into y
 - `intake.titanhold.ca` is in `skip_hosts` (prevents `managed_challenge` from blocking legitimate agents on cloud/hosting ASNs or `python-requests`/`httpx`/`go-http-client` user agents, while keeping Rule 1 exploit blocking active).
 - `intake.titanhold.ca` allows `POST` (`/v1/reports`, `/mcp`), `PATCH` (`/v1/admin/reports/*`), and `OPTIONS`, while root `titanhold.ca` keeps `POST /` blocked (`403`).
 - `/.well-known/agent-intake.json` is in `exempt_paths`.
-- The zone's Free-plan Rate Limiting rule (`ceh_rl_1`) drops floods before Worker invocation.
+- The snippet's Free-plan Rate Limiting rule drops `intake.titanhold.ca` `POST` floods (`20 req / 10s`) at the edge alongside zone-wide `ceh_rl_1` (`100 req / 10s`).
 
 ## 5. Verify Live Endpoints
 
