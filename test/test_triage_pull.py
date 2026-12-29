@@ -111,6 +111,43 @@ class TriagePullHardeningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             triage_pull.validate_base_url("file:///etc/passwd")
 
+    def test_no_redirect_handler_and_limit_validation(self) -> None:
+        import os
+        import urllib.error
+        from unittest import mock
+
+        handler = triage_pull._NoRedirectHandler()
+        self.assertIsNone(handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/"))
+
+        with mock.patch.dict(os.environ, {"TITANHOLD_INTAKE_ADMIN_TOKEN": "tok_test_123"}):
+            self.assertEqual(triage_pull.main(["--limit", "0"]), 2)
+            self.assertEqual(triage_pull.main(["--limit", "101"]), 2)
+
+        # Ensure redirect responses raise HTTPError instead of forwarding Bearer auth
+        import http.server
+        import threading
+
+        class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(302)
+                self.send_header("Location", "https://evil.example/steal")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                triage_pull.fetch_json(f"http://127.0.0.1:{srv.server_address[1]}/v1/admin/stats", "secret_tok")
+            self.assertEqual(ctx.exception.code, 302)
+            ctx.exception.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

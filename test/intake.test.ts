@@ -1134,3 +1134,36 @@ test("Audit fixes: unified_diff quarantine, admin CORS denial, PoW canonical tok
   ).json()) as { result: { protocolVersion: string } };
   assert.equal(initRes.result.protocolVersion, "2025-03-26");
 });
+
+test("HTTP HEAD succeeds with empty body on read-only endpoints and fails closed on challenge/mcp", async () => {
+  const env = makeEnv();
+  const handler = createWorkerHandler();
+
+  for (const route of ["/", "/v1", "/health", "/v1/repos", "/v1/schema"]) {
+    const res = await handler.fetch(new Request(`https://intake.titanhold.ca${route}`, { method: "HEAD" }), env);
+    assert.equal(res.status, 200, `Expected HEAD ${route} -> 200`);
+    assert.equal(await res.text(), "", `Expected HEAD ${route} empty body`);
+    assert.equal(res.headers.get("Content-Type"), "application/json; charset=utf-8");
+  }
+
+  const headMissingReport = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/reports/th_0123456789abcdef01", { method: "HEAD" }),
+    env,
+  );
+  assert.equal(headMissingReport.status, 404);
+  assert.equal(await headMissingReport.text(), "");
+
+  const headChallenge = await handler.fetch(
+    new Request("https://intake.titanhold.ca/v1/challenge", { method: "HEAD" }),
+    env,
+  );
+  assert.equal(headChallenge.status, 405);
+  assert.equal(headChallenge.headers.get("Allow"), "GET, OPTIONS");
+
+  const headMcp = await handler.fetch(
+    new Request("https://intake.titanhold.ca/mcp", { method: "HEAD" }),
+    env,
+  );
+  assert.equal(headMcp.status, 405);
+  assert.equal(headMcp.headers.get("Allow"), "POST, OPTIONS");
+});

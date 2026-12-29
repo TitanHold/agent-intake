@@ -162,6 +162,15 @@ def validate_base_url(url: str) -> str:
     )
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirectHandler())
+
+
 def fetch_json(url: str, token: str, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
@@ -175,7 +184,8 @@ def fetch_json(url: str, token: str, method: str = "GET", body: dict[str, Any] |
             "User-Agent": "titanhold-triage-cli/0.1",
         },
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    opener = _build_opener()
+    with opener.open(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -220,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
+    if not (1 <= args.limit <= 100):
+        print(f"Error: --limit must be between 1 and 100, got {args.limit}.", file=sys.stderr)
+        return 2
     try:
         if args.stats:
             out = fetch_json(f"{base}/v1/admin/stats", token)
@@ -257,7 +270,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, indent=2) if args.json else render_safe_markdown(reports))
         return 0
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500].replace(token, "[REDACTED]")
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:500].replace(token, "[REDACTED]")
+        finally:
+            exc.close()
         print(f"HTTP {exc.code}: {detail}", file=sys.stderr)
         return 1
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
