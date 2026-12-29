@@ -149,6 +149,19 @@ def render_safe_markdown(reports: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def validate_base_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "https" and host:
+        return url.strip().rstrip("/")
+    if scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return url.strip().rstrip("/")
+    raise ValueError(
+        f"Refusing insecure or invalid --base-url {url!r}; use https:// (or http:// loopback for local testing)."
+    )
+
+
 def fetch_json(url: str, token: str, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
@@ -202,7 +215,11 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: set TITANHOLD_INTAKE_ADMIN_TOKEN in environment.", file=sys.stderr)
         return 2
 
-    base = args.base_url.rstrip("/")
+    try:
+        base = validate_base_url(args.base_url)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     try:
         if args.stats:
             out = fetch_json(f"{base}/v1/admin/stats", token)
@@ -240,7 +257,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, indent=2) if args.json else render_safe_markdown(reports))
         return 0
     except urllib.error.HTTPError as exc:
-        print(f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}", file=sys.stderr)
+        detail = exc.read().decode("utf-8", errors="replace")[:500].replace(token, "[REDACTED]")
+        print(f"HTTP {exc.code}: {detail}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"Error: {str(exc).replace(token, '[REDACTED]')}", file=sys.stderr)
         return 1
 
 

@@ -97,6 +97,20 @@ class TriagePullHardeningTests(unittest.TestCase):
         self.assertEqual(md.count("<<<END_UNTRUSTED_EXTERNAL_REPORT>>>"), 1)
         self.assertEqual(md.count("[REDACTED_REPORT_DELIMITER]"), 2)
 
+    def test_validate_base_url_rejects_non_https_non_loopback(self) -> None:
+        self.assertEqual(
+            triage_pull.validate_base_url("https://intake.titanhold.ca/"),
+            "https://intake.titanhold.ca",
+        )
+        self.assertEqual(
+            triage_pull.validate_base_url("http://127.0.0.1:8787/"),
+            "http://127.0.0.1:8787",
+        )
+        with self.assertRaises(ValueError):
+            triage_pull.validate_base_url("http://intake.titanhold.ca")
+        with self.assertRaises(ValueError):
+            triage_pull.validate_base_url("file:///etc/passwd")
+
 
 if __name__ == "__main__":
     unittest.main()
