@@ -54,6 +54,10 @@ def main() -> int:
         token = ch["challenge_token"]
         bits = int(ch["difficulty_bits"])
 
+    if not (1 <= bits <= 32):
+        print(f"Error: difficulty_bits must be in 1..32, got {bits}.", file=sys.stderr)
+        return 2
+
     nonce, attempts, elapsed = solve_pow(token, bits)
     print(
         json.dumps(

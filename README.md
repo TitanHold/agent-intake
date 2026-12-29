@@ -56,6 +56,7 @@ Every `POST /v1/reports` or MCP `submit_report` call passes through deterministi
 
 ```bash
 npm test
+python3 -m unittest discover -s test -v
 npm run build:dry-run
 ```
 

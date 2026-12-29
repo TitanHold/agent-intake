@@ -8,9 +8,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -33,4 +38,5 @@ jobs:
       - name: Verify Python triage and PoW scripts
         run: |
           python3 -m py_compile scripts/triage_pull.py scripts/solve_pow.py
+          python3 -m unittest discover -s test -v
           python3 scripts/solve_pow.py --token "v1.citest.10.1999999999.sig" --bits 10

@@ -1103,10 +1103,11 @@ test("Audit fixes: unified_diff quarantine, admin CORS denial, PoW canonical tok
   assert.equal(adminOk.status, 200);
   assert.equal(adminOk.headers.get("Access-Control-Allow-Origin"), null);
 
-  // Public CORS omits PATCH and Authorization
+  // Public CORS omits PATCH and Authorization, and emits strict default-src 'none' CSP
   const pubRes = await handler.fetch(new Request("https://intake.titanhold.ca/health"), env);
   assert.doesNotMatch(pubRes.headers.get("Access-Control-Allow-Methods") ?? "", /PATCH/);
   assert.doesNotMatch(pubRes.headers.get("Access-Control-Allow-Headers") ?? "", /Authorization/);
+  assert.equal(pubRes.headers.get("Content-Security-Policy"), "default-src 'none'; frame-ancestors 'none'");
 
   // 3. Non-canonical PoW token rejected
   const parts = chDiff.challenge_token.split(".");

@@ -1,16 +1,18 @@
 {
-  "_comment": "Merge these entries into the private titanhold.ca zone config in cloudflare-edge-hardening before applying live WAF rules.",
+  "_comment": "Merge these entries into the private titanhold.ca zone config in cloudflare-edge-hardening before applying live WAF rules (mirrors zones/titanhold.ca.d/intake.json).",
   "waf": {
     "profile": "open_source",
     "allow_zaraz_post": false,
-    "allow_post_paths": [
-      "/v1/reports",
-      "/mcp"
+    "compact_method_exempt_hosts": [
+      "intake.titanhold.ca"
     ],
     "exempt_paths": [
       "/.well-known/agent-intake.json"
     ],
     "skip_hosts": [
+      "intake.titanhold.ca"
+    ],
+    "enforce_rule2_hosts": [
       "intake.titanhold.ca"
     ]
   },
