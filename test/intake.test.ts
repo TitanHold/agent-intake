@@ -136,18 +136,28 @@ test("zero-cost invariants: no runtime npm dependencies, no Durable Objects, no 
     schemaFile.properties.repo.enum,
     TITANHOLD_PUBLIC_REPOS.map((r) => r.name),
   );
-  assert.equal(TITANHOLD_PUBLIC_REPOS.length, 23);
+  assert.equal(TITANHOLD_PUBLIC_REPOS.length, 19);
   for (const expectedRepo of [
-    "EyeEh",
     "agent-intake",
     "cloudflare-edge-hardening",
+    "guap",
+    "TitaniumOS",
+    "Offutt",
+  ]) {
+    assert.ok(
+      schemaFile.properties.repo.enum.includes(expectedRepo),
+      `Expected ${expectedRepo} in public repo allowlist`,
+    );
+  }
+  for (const migratedRepo of [
+    "EyeEh",
     "titanhold-level",
     "titanhold-synology",
     "titanhold-unifi",
   ]) {
     assert.ok(
-      schemaFile.properties.repo.enum.includes(expectedRepo),
-      `Expected ${expectedRepo} in public repo allowlist`,
+      !schemaFile.properties.repo.enum.includes(migratedRepo),
+      `Did not expect migrated repo ${migratedRepo} in TitanHold public repo allowlist`,
     );
   }
   assert.ok(schemaFile.required.includes("agent_metadata"));
