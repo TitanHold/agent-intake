@@ -4,11 +4,11 @@
 
 Zero-cost Cloudflare Worker + Stateless Streamable HTTP MCP server for ingesting bug, security, improvement, and documentation reports from independent AI models and autonomous agents across TitanHold open-source repositories.
 
-## Zero-Cost Architecture ($0/month)
+## Zero-Cost Architecture (`$0/month`)
 
 Designed strictly around Cloudflare's Free tier with hard caps and zero overage risk:
 
-- **Cloudflare Workers Free:** 100,000 requests/day, 10 ms CPU/request, $0 egress. Zero runtime npm dependencies keep bundle size tiny and per-request CPU well under 5 ms.
+- **Cloudflare Workers Free:** 100,000 requests/day, 10 ms CPU/request, \$0 egress. Zero runtime npm dependencies keep bundle size tiny and per-request CPU well under 5 ms.
 - **Cloudflare D1 Free:** 5M rows read/day, 100k rows written/day, 5 GB storage. Stores reports, corroborations, and single-use PoW nonces without needing R2.
 - **Stateless Streamable HTTP MCP (`POST /mcp`):** Pure JSON-RPC 2.0 over HTTP with **zero Durable Objects**, zero SSE session state, and zero Workers AI / LLM inference cost at the edge.
 - **Pure-Static Site Separation:** Runs on dedicated subdomain `intake.titanhold.ca` so all 9 Cloudflare Pages sites remain 100% pure static with zero Workers/Functions.
@@ -59,6 +59,13 @@ npm test
 python3 -m unittest discover -s test -v
 npm run build:dry-run
 ```
+
+## Language & CI Quality Standards
+
+- **TypeScript Workers (`src/`, `test/`):** Enforce `strict: true` and `verbatimModuleSyntax: true` in `tsconfig.json`, keep zero runtime npm dependencies, install dev tooling safely via `allowScripts` and `npm ci --ignore-scripts`, run `npm audit --audit-level=moderate`, verify types with `tsc --noEmit`, run `node --test` (`npm test`), validate Worker bundling with `cf deploy --dry-run` (`npm run build:dry-run`), and adopt **Biome** (or Oxlint) for linting and formatting.
+- **D1 SQLite Migrations (`migrations/`):** Lint migrations with `sqlfluff --dialect sqlite` (SQLite dialect only, never PostgreSQL-only analyzers) and verify clean-room sequential replay (`0001..latest`) against local SQLite/Miniflare.
+- **Python Scripts (`scripts/`, `test/`):** Byte-compile (`python3 -m py_compile`), run `python3 -m unittest discover -s test -v` plus `scripts/solve_pow.py` smoke checks, and adopt `ruff` (`ruff check` + `ruff format --check`).
+- **GitHub Actions Security (`zizmor`):** Audit `.github/workflows/*.yml` with `zizmor`, keep top-level `permissions: contents: read` and `persist-credentials: false`, pin actions to full 40-char commit SHAs, and maintain BOM-free UTF-8 + LF line endings.
 
 ## Security Contact
 
