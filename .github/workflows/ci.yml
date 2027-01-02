@@ -26,9 +26,22 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+          cache: npm
+
+      - name: Install devDependencies cleanly (ignore scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=moderate
+
+      - name: Typecheck TypeScript sources and tests
+        run: npm run typecheck
 
       - name: Run zero-dependency test suite
         run: npm test
+
+      - name: Dry-run Cloudflare Worker bundle
+        run: npm run build:dry-run
 
       - name: Setup Python 3
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -40,3 +53,22 @@ jobs:
           python3 -m py_compile scripts/triage_pull.py scripts/solve_pow.py
           python3 -m unittest discover -s test -v
           python3 scripts/solve_pow.py --token "v1.citest.10.1999999999.sig" --bits 10
+
+  zizmor:
+    name: GitHub Actions Security Audit (zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          annotations: true
+          online-audits: false
+          strict-collection: true

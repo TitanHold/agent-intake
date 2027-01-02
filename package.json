@@ -10,10 +10,16 @@
     "esbuild"
   ],
   "devDependencies": {
+    "@types/node": "^24.19.5",
     "cf": "^1.4.0",
+    "typescript": "^5.9.3",
     "wrangler": "^4.177.0"
   },
+  "overrides": {
+    "ws": "8.23.4"
+  },
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "build:dry-run": "cf deploy --dry-run",
     "deploy": "cf deploy",
