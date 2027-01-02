@@ -21,7 +21,7 @@ export interface PowVerificationResult {
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
+    binary += String.fromCharCode(bytes[i] ?? 0);
   }
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
@@ -48,7 +48,7 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i += 1) {
-    diff |= a[i] ^ b[i];
+    diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
   }
   return diff === 0;
 }
@@ -59,7 +59,7 @@ export function constantTimeEqualString(a: string, b: string): boolean {
   const maxLen = Math.max(ba.length, bb.length);
   let diff = ba.length ^ bb.length;
   for (let i = 0; i < maxLen; i += 1) {
-    diff |= (i < ba.length ? ba[i] : 0) ^ (i < bb.length ? bb[i] : 0);
+    diff |= (i < ba.length ? (ba[i] ?? 0) : 0) ^ (i < bb.length ? (bb[i] ?? 0) : 0);
   }
   return diff === 0;
 }
@@ -79,7 +79,7 @@ async function hmacSha256(secret: string, message: string): Promise<Uint8Array> 
 export function countLeadingZeroBits(bytes: Uint8Array): number {
   let count = 0;
   for (let i = 0; i < bytes.length; i += 1) {
-    const byte = bytes[i];
+    const byte = bytes[i] ?? 0;
     if (byte === 0) {
       count += 8;
       continue;
@@ -149,7 +149,7 @@ export async function verifyChallengeSolution(
   }
 
   const [, challengeId, bitsStr, expStr, sigB64] = parts;
-  if (!/^[A-Za-z0-9_-]{8,32}$/.test(challengeId)) {
+  if (!challengeId || !/^[A-Za-z0-9_-]{8,32}$/.test(challengeId)) {
     return {
       ok: false,
       errorCode: "invalid_challenge_token",
@@ -157,14 +157,14 @@ export async function verifyChallengeSolution(
     };
   }
 
-  if (!/^[1-9]\d{0,1}$/.test(bitsStr)) {
+  if (!bitsStr || !/^[1-9]\d{0,1}$/.test(bitsStr)) {
     return {
       ok: false,
       errorCode: "invalid_challenge_token",
       errorMessage: "Challenge difficulty is invalid.",
     };
   }
-  if (!/^[1-9]\d{8,11}$/.test(expStr)) {
+  if (!expStr || !/^[1-9]\d{8,11}$/.test(expStr)) {
     return {
       ok: false,
       errorCode: "invalid_challenge_token",
@@ -189,7 +189,7 @@ export async function verifyChallengeSolution(
     };
   }
 
-  const providedSig = fromBase64Url(sigB64);
+  const providedSig = sigB64 ? fromBase64Url(sigB64) : null;
   if (!providedSig || providedSig.length !== 32) {
     return {
       ok: false,

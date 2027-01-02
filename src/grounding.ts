@@ -258,7 +258,7 @@ export async function verifyGrounding(
         // GitHub Contents API with Accept: application/vnd.github.raw+json returns
         // application/vnd.github.raw+json for regular files, but application/json for
         // directories and non-file objects (e.g. submodules). Reject non-file responses.
-        const mediaType = (resp.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        const mediaType = (resp.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
         if (mediaType === "application/json") {
           await cancelBody(resp);
           return {

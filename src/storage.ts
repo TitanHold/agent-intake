@@ -14,7 +14,7 @@ const encoder = new TextEncoder();
 function toHex(bytes: Uint8Array): string {
   let out = "";
   for (let i = 0; i < bytes.length; i += 1) {
-    out += bytes[i].toString(16).padStart(2, "0");
+    out += (bytes[i] ?? 0).toString(16).padStart(2, "0");
   }
   return out;
 }
@@ -36,6 +36,9 @@ export function generateReportId(): string {
  */
 export async function computeFingerprint(report: ReportSubmission): Promise<string> {
   const primary = report.evidence[0];
+  if (!primary) {
+    throw new Error("Report submission missing primary evidence item.");
+  }
   const lineBucket = Math.floor((primary.line_start - 1) / 25);
   const raw = `${report.repo}|${primary.file_path}|${lineBucket}|${report.kind}`;
   return sha256Hex(raw);
@@ -237,6 +240,9 @@ export async function storeOrCorroborateReport(
     input;
   const fingerprint = await computeFingerprint(report);
   const primary = report.evidence[0];
+  if (!primary) {
+    throw new Error("Report submission missing primary evidence item.");
+  }
   const meta = report.agent_metadata;
 
   const existing = await db

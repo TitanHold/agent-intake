@@ -457,14 +457,16 @@ test("REST API captures self-reported disclosure + Cloudflare edge telemetry, de
     }>;
   };
   assert.equal(adminJson.count, 1);
-  assert.equal(adminJson.reports[0].agent_model, "qwen3-32b-q4_k_m");
-  assert.equal(adminJson.reports[0].execution_environment, "local");
-  const secReasons = JSON.parse(adminJson.reports[0].security_reasons_json) as string[];
+  const firstReport = adminJson.reports[0];
+  assert.ok(firstReport);
+  assert.equal(firstReport.agent_model, "qwen3-32b-q4_k_m");
+  assert.equal(firstReport.execution_environment, "local");
+  const secReasons = JSON.parse(firstReport.security_reasons_json) as string[];
   assert.ok(
     secReasons.includes("keyword:path_traversal"),
     `Expected escalated security_reasons_json to preserve keyword:path_traversal, got ${JSON.stringify(secReasons)}`,
   );
-  const observed = JSON.parse(adminJson.reports[0].observed_client_json) as Record<string, unknown>;
+  const observed = JSON.parse(firstReport.observed_client_json) as Record<string, unknown>;
   assert.equal(observed.transport, "rest");
   assert.equal(observed.cf_asn, 812);
   assert.equal(observed.cf_country, "CA");
@@ -490,8 +492,8 @@ test("REST API captures self-reported disclosure + Cloudflare edge telemetry, de
   };
   assert.equal(stats.total_reports, 1);
   assert.equal(stats.total_corroborations, 2);
-  assert.equal(stats.by_execution_environment[0].execution_environment, "local");
-  assert.equal(stats.by_model[0].agent_model, "qwen3-32b-q4_k_m");
+  assert.equal(stats.by_execution_environment[0]?.execution_environment, "local");
+  assert.equal(stats.by_model[0]?.agent_model, "qwen3-32b-q4_k_m");
 });
 
 test("Grounding rejects hallucinated excerpts, fails closed on 429 in strict mode (refunding PoW), and degrades in best_effort mode", async () => {
@@ -665,8 +667,10 @@ test("Stateless Streamable HTTP MCP records transport='mcp' and enforces reporti
     reports: Array<{ agent_model: string; observed_client_json: string }>;
   };
   assert.equal(adminData.count, 1);
-  assert.equal(adminData.reports[0].agent_model, "claude-opus-4-6");
-  const obs = JSON.parse(adminData.reports[0].observed_client_json) as Record<string, unknown>;
+  const mcpReport = adminData.reports[0];
+  assert.ok(mcpReport);
+  assert.equal(mcpReport.agent_model, "claude-opus-4-6");
+  const obs = JSON.parse(mcpReport.observed_client_json) as Record<string, unknown>;
   assert.equal(obs.transport, "mcp");
   assert.equal(obs.cf_asn, 15169);
 });
@@ -986,6 +990,7 @@ test("Hardening: C1/BiDi sanitization, whitespace nonce validation, atomic nonce
     id: string;
     corroborations: number;
   }>;
+  assert.ok(bodyA && bodyB);
   assert.equal(bodyA.id, bodyB.id);
   assert.equal(Math.max(bodyA.corroborations, bodyB.corroborations), 2);
 
